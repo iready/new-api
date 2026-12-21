@@ -72,7 +72,18 @@ func parseStatusFilter(statusParam string) int {
 
 func clearChannelInfo(channel *model.Channel) {
 	channel.OtherInfo = common.PublicErrorFieldsJSON(channel.OtherInfo)
-	channel.BalanceDetail = channel.GetBalanceDetail()
+	if model.ManagedUpstreamPluginKey(channel) != "" {
+		detail, updatedTime := service.ManagedChannelBalanceDetail(channel)
+		channel.BalanceDetail = detail
+		channel.BalanceUpdatedTime = updatedTime
+		if detail != nil {
+			if usd, ok := service.PluginBalanceUSD(detail.BalanceResult); ok {
+				channel.Balance = usd
+			}
+		}
+	} else {
+		channel.BalanceDetail = channel.GetBalanceDetail()
+	}
 	if channel.ChannelInfo.IsMultiKey {
 		channel.ChannelInfo.MultiKeyDisabledReason = nil
 		channel.ChannelInfo.MultiKeyDisabledTime = nil

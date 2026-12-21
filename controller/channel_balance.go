@@ -25,6 +25,10 @@ import (
 // balances, and of one plugin key line anywhere.
 const balanceQueryTimeout = 30 * time.Second
 
+// managedBalanceQueryTimeout bounds a managed upstream account balance refresh,
+// matching scheduled refreshes for multi-step queries and 401 token renewal.
+const managedBalanceQueryTimeout = 70 * time.Second
+
 // balanceUpdateConcurrency is how many channels an update of all balances
 // queries at once.
 const balanceUpdateConcurrency = 4
@@ -87,6 +91,9 @@ func pluginReportsBalance(plugin *jsplugin.LoadedPlugin) bool {
 // one. enabledOnly skips the disabled keys of a multi-key channel. err is the
 // failure when every queried key failed.
 func updatePluginChannelBalance(channel *model.Channel, plugin *jsplugin.LoadedPlugin, enabledOnly bool) ([]pluginKeyBalance, *model.ChannelBalanceDetail, error) {
+	if model.ManagedUpstreamPluginKey(channel) != "" {
+		return updateManagedChannelBalance(channel, enabledOnly)
+	}
 	keys := []string{strings.TrimSpace(channel.Key)}
 	if channel.ChannelInfo.IsMultiKey {
 		keys = channel.GetKeys()
@@ -134,6 +141,46 @@ func updatePluginChannelBalance(channel *model.Channel, plugin *jsplugin.LoadedP
 		return balances, detail, failure
 	}
 	return balances, detail, nil
+}
+
+// updateManagedChannelBalance refreshes the balance of each bound upstream
+// account of a managed plugin channel. It returns no pluginKeyBalance entries
+// so batch balance runs never auto-disable the channel when credits reach 0.
+func updateManagedChannelBalance(channel *model.Channel, enabledOnly bool) ([]pluginKeyBalance, *model.ChannelBalanceDetail, error) {
+	accounts := model.CachedChannelUpstreamAccounts(channel.Id)
+	if len(accounts) == 0 {
+		if enabledOnly {
+			return nil, nil, nil
+		}
+		return nil, nil, common.NewMessage("No upstream account is bound to this channel")
+	}
+	var failure error
+	queried, succeeded := 0, false
+	for _, account := range accounts {
+		if account == nil {
+			continue
+		}
+		if enabledOnly && account.Status != common.ChannelStatusEnabled {
+			continue
+		}
+		queried++
+		ctx, cancel := context.WithTimeout(context.Background(), managedBalanceQueryTimeout)
+		err := service.FetchUpstreamAccountBalance(ctx, account.Id)
+		cancel()
+		if err == nil {
+			succeeded = true
+		} else if failure == nil {
+			failure = fmt.Errorf("%s", balanceErrorText(err, account.Credential))
+		}
+	}
+	if queried == 0 {
+		return nil, nil, nil
+	}
+	detail, _ := service.ManagedChannelBalanceDetail(channel)
+	if !succeeded {
+		return nil, detail, failure
+	}
+	return nil, detail, nil
 }
 
 // queryPluginKeyBalance queries the balance of one key line of a task plugin

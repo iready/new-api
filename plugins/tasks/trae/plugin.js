@@ -699,7 +699,7 @@ export function refresh(ctx) {
 export function buildBalanceRequest(ctx) {
   const credential = (ctx && ctx.credential) || {};
   if (!credential.token) {
-    return {error: {message: "Trae credential has no access token"}};
+    throw new Error("Trae credential has no access token");
   }
   const realm = normalizeRealm(credential.realm, credential.host);
   let url;

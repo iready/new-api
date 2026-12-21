@@ -17,11 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -32,6 +36,7 @@ import { BalanceCell } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
 
 const originalAuth = useAuthStore.getState().auth
+const originalNsSeparator = i18next.options.nsSeparator
 let client: QueryClient
 const pluginOptions: TaskPluginOption[] = [
   { key: 'with-balance', name: 'With balance', models: [], balance: true },
@@ -101,10 +106,12 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   client.clear()
   useAuthStore.setState({ auth: originalAuth })
+  i18next.options.nsSeparator = originalNsSeparator
+  await act(() => i18next.changeLanguage('en'))
   vi.restoreAllMocks()
 })
 
@@ -185,4 +192,100 @@ test('a plugin channel whose plugin cannot query a balance shows none and offers
   expect(tooltip).not.toHaveTextContent('Click to update balance')
   await user.click(badge)
   expect(api.get).not.toHaveBeenCalledWith('/api/channel/update_balance/5')
+})
+
+test('a single credits window shows remaining credits inline, refreshes via API, and follows locale changes', async () => {
+  i18next.options.nsSeparator = false
+  i18next.addResourceBundle('en', 'translation', en.translation, true, true)
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation, true, true)
+  i18next.addResourceBundle('zhTW', 'translation', zhTW.translation, true, true)
+  const success = vi.spyOn(toast, 'success')
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/task_plugin_options') {
+      return { data: { success: true, data: pluginOptions } }
+    }
+    if (url === '/api/channel/update_balance/5') {
+      return {
+        data: {
+          success: true,
+          message: '',
+          balance: 0,
+          balance_detail: {
+            amount: null,
+            currency: '',
+            unlimited: false,
+            windows: [
+              {
+                name: { en: 'Credits', zh: '积分' },
+                used: 150,
+                limit: 2150,
+                unit: 'credits',
+              },
+            ],
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+
+  const user = userEvent.setup()
+  renderCell(
+    pluginChannel('with-balance', {
+      amount: null,
+      currency: '',
+      unlimited: false,
+      windows: [
+        {
+          name: { en: 'Credits', zh: '积分' },
+          used: 100,
+          limit: 2150,
+          unit: 'credits',
+        },
+      ],
+    })
+  )
+
+  // 2,050 Credits exceeds 8 chars, so inline switches to compact while hover keeps the exact value
+  const badgeText = await screen.findByText('2.1K Credits')
+  expect(badgeText.parentElement).toHaveClass('text-success')
+  await user.hover(badgeText)
+  expect(await screen.findByText('Remaining: 2,050 Credits')).toBeVisible()
+  expect(screen.getByText(/^Credits: 100 \/ 2,150 credits$/)).toBeVisible()
+  expect(screen.getByText(/^Last updated:/)).toBeVisible()
+
+  await act(() => i18next.changeLanguage('zhCN'))
+  expect(await screen.findByText('2,050 积分')).toBeInTheDocument()
+
+  await act(() => i18next.changeLanguage('zhTW'))
+  expect(await screen.findByText('2,050 積分')).toBeInTheDocument()
+
+  await act(() => i18next.changeLanguage('en'))
+  await user.click(await screen.findByText('2.1K Credits'))
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith('Balance updated: 2,000 Credits')
+  )
+})
+
+test('a single credits window near depletion uses danger styling and exact short value', async () => {
+  i18next.options.nsSeparator = false
+  i18next.addResourceBundle('en', 'translation', en.translation, true, true)
+  renderCell(
+    pluginChannel('with-balance', {
+      amount: null,
+      currency: '',
+      unlimited: false,
+      windows: [
+        {
+          name: { en: 'Credits', zh: '积分' },
+          used: 95,
+          limit: 100,
+          unit: 'credits',
+        },
+      ],
+    })
+  )
+
+  const badge = (await screen.findByText('5 Credits')).parentElement
+  expect(badge).toHaveClass('text-destructive')
 })

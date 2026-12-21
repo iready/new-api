@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -465,4 +466,220 @@ func TestGapsProviderTestEndpoint(t *testing.T) {
 			assert.Equal(t, tc.wantEndpoint, endpoint)
 		})
 	}
+}
+
+func TestGapsManagedUpstreamAccountChannelBalance(t *testing.T) {
+	setupChannelGapsTest(t)
+	fetchSetting := system_setting.GetFetchSetting()
+	previousSSRF := fetchSetting.EnableSSRFProtection
+	fetchSetting.EnableSSRFProtection = false
+	t.Cleanup(func() { fetchSetting.EnableSSRFProtection = previousSSRF })
+
+	require.NoError(t, model.DB.AutoMigrate(&model.UpstreamAccount{}, &model.ChannelUpstreamAccount{}))
+	model.LoadUpstreamAccountCache()
+	t.Cleanup(func() {
+		_ = model.DB.Where("1 = 1").Delete(&model.ChannelUpstreamAccount{}).Error
+		_ = model.DB.Where("1 = 1").Delete(&model.UpstreamAccount{}).Error
+		model.LoadUpstreamAccountCache()
+	})
+
+	registerChannelGapsPlugin(t, "trae", `
+export const meta = {apiVersion: 1, key: "%KEY%", name: "Trae", version: "1.0.0", author: {name: "Test"},
+  relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]};
+export function buildBalanceRequest() {
+  return {path: "/balance", headers: {"X-Test": "1"}};
+}
+export function parseBalance(ctx, response) { return JSON.parse(response.body); }
+`)
+
+	var mu sync.Mutex
+	var authSeen []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		authSeen = append(authSeen, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-disabled":
+			_, _ = io.WriteString(w, `{"windows":[{"name":{"en":"Credits","zh":"积分"},"used":10,"limit":200,"unit":"credits","resetAt":1800000000}]}`)
+		case "Bearer tok-zero":
+			_, _ = io.WriteString(w, `{"windows":[{"name":{"en":"Credits","zh":"积分"},"used":100,"limit":100,"unit":"credits","resetAt":1800000000}]}`)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	makeCred := func(accountID, token string) string {
+		line, err := jsplugin.Credential{
+			Plugin:    "trae",
+			AccountID: accountID,
+			Data:      json.RawMessage(fmt.Sprintf(`{"token":%q}`, token)),
+			Headers:   map[string]string{"Authorization": "Bearer " + token},
+		}.Line()
+		require.NoError(t, err)
+		return line
+	}
+
+	t.Run("read path returns bound account balance instead of stale channel error", func(t *testing.T) {
+		channel := insertPluginChannel(t, "trae", upstream.URL, "", false)
+		_, err := model.UpdateChannelBalanceDetail(channel.Id, func(*model.ChannelBalanceDetail) (*model.ChannelBalanceDetail, *float64) {
+			return &model.ChannelBalanceDetail{Error: "stale channel error"}, nil
+		})
+		require.NoError(t, err)
+
+		unboundResp, unboundRaw := callChannelAPI(t, GetChannel, http.MethodGet, "/api/channel", "", idParam(channel.Id))
+		require.True(t, unboundResp.Success, unboundRaw)
+		var unbound struct {
+			Data struct {
+				BalanceUpdatedTime int64           `json:"balance_updated_time"`
+				BalanceDetail      json.RawMessage `json:"balance_detail"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(unboundRaw), &unbound))
+		assert.Zero(t, unbound.Data.BalanceUpdatedTime)
+		assert.Empty(t, unbound.Data.BalanceDetail)
+
+		account, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+			Plugin:        "trae",
+			AccountId:     "acc-read",
+			Label:         "Read account",
+			Credential:    makeCred("acc-read", "tok-read"),
+			Status:        common.ChannelStatusEnabled,
+			BaseUrl:       upstream.URL,
+			BalanceDetail: `{"windows":[{"name":{"en":"Credits","zh":"积分"},"used":50,"limit":500,"unit":"credits","resetAt":1800000000}]}`,
+			BalanceTime:   1700000123,
+		})
+		require.NoError(t, err)
+		require.NoError(t, model.BindChannelUpstreamAccount(channel.Id, account.Id))
+
+		resp, raw := callChannelAPI(t, GetChannel, http.MethodGet, "/api/channel", "", idParam(channel.Id))
+		require.True(t, resp.Success, raw)
+		var got struct {
+			Data struct {
+				BalanceUpdatedTime int64                      `json:"balance_updated_time"`
+				BalanceDetail      model.ChannelBalanceDetail `json:"balance_detail"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Equal(t, int64(1700000123), got.Data.BalanceUpdatedTime)
+		assert.Empty(t, got.Data.BalanceDetail.Error)
+		require.Len(t, got.Data.BalanceDetail.Windows, 1)
+		assert.Equal(t, 50.0, got.Data.BalanceDetail.Windows[0].Used)
+		assert.Equal(t, 500.0, got.Data.BalanceDetail.Windows[0].Limit)
+		assert.Equal(t, "credits", got.Data.BalanceDetail.Windows[0].Unit)
+	})
+
+	t.Run("manual refresh queries disabled bound account", func(t *testing.T) {
+		channel := insertPluginChannel(t, "trae", upstream.URL, "", false)
+		account, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+			Plugin:     "trae",
+			AccountId:  "acc-disabled",
+			Label:      "Disabled account",
+			Credential: makeCred("acc-disabled", "tok-disabled"),
+			Status:     common.ChannelStatusManuallyDisabled,
+			BaseUrl:    upstream.URL,
+		})
+		require.NoError(t, err)
+		require.NoError(t, model.BindChannelUpstreamAccount(channel.Id, account.Id))
+
+		resp, raw := callChannelAPI(t, UpdateChannelBalance, http.MethodGet, "/api/channel/update_balance", "", idParam(channel.Id))
+		require.True(t, resp.Success, raw)
+		var got struct {
+			BalanceDetail model.ChannelBalanceDetail `json:"balance_detail"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		require.Len(t, got.BalanceDetail.Windows, 1)
+		assert.Equal(t, 10.0, got.BalanceDetail.Windows[0].Used)
+		assert.Equal(t, 200.0, got.BalanceDetail.Windows[0].Limit)
+
+		stored, err := model.GetUpstreamAccountById(account.Id)
+		require.NoError(t, err)
+		assert.Positive(t, stored.BalanceTime)
+		assert.Contains(t, stored.BalanceDetail, `"limit":200`)
+	})
+
+	t.Run("manual refresh without bound account returns message", func(t *testing.T) {
+		channel := insertPluginChannel(t, "trae", upstream.URL, "", false)
+		resp, raw := callChannelAPI(t, UpdateChannelBalance, http.MethodGet, "/api/channel/update_balance", "", idParam(channel.Id))
+		assert.False(t, resp.Success, raw)
+		assert.Equal(t, "No upstream account is bound to this channel", resp.Message)
+	})
+
+	t.Run("batch refresh skips disabled account and never auto-disables on zero credits", func(t *testing.T) {
+		autoBan := 1
+		channel := insertPluginChannel(t, "trae", upstream.URL, "", false)
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("auto_ban", autoBan).Error)
+		zeroAcc, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+			Plugin:     "trae",
+			AccountId:  "acc-zero",
+			Credential: makeCred("acc-zero", "tok-zero"),
+			Status:     common.ChannelStatusEnabled,
+			BaseUrl:    upstream.URL,
+		})
+		require.NoError(t, err)
+		disabledAcc, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+			Plugin:     "trae",
+			AccountId:  "acc-skip",
+			Credential: makeCred("acc-skip", "tok-skip"),
+			Status:     common.ChannelStatusManuallyDisabled,
+			BaseUrl:    upstream.URL,
+		})
+		require.NoError(t, err)
+		require.NoError(t, model.DB.Create(&model.ChannelUpstreamAccount{ChannelId: channel.Id, AccountId: zeroAcc.Id, Sort: 0}).Error)
+		require.NoError(t, model.DB.Create(&model.ChannelUpstreamAccount{ChannelId: channel.Id, AccountId: disabledAcc.Id, Sort: 1}).Error)
+		model.LoadUpstreamAccountCache()
+
+		mu.Lock()
+		authSeen = nil
+		mu.Unlock()
+
+		updateBalanceInRun(storedGapsChannel(t, channel.Id))
+
+		mu.Lock()
+		seenCopy := append([]string(nil), authSeen...)
+		mu.Unlock()
+		assert.Equal(t, []string{"Bearer tok-zero"}, seenCopy)
+		assert.Equal(t, common.ChannelStatusEnabled, storedGapsChannel(t, channel.Id).Status)
+		storedZero, err := model.GetUpstreamAccountById(zeroAcc.Id)
+		require.NoError(t, err)
+		assert.Contains(t, storedZero.BalanceDetail, `"used":100`)
+	})
+
+	t.Run("multi-account aggregation sums windows and picks earliest available reset", func(t *testing.T) {
+		channel := insertPluginChannel(t, "trae", upstream.URL, "", false)
+		first, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+			Plugin:        "trae",
+			AccountId:     "acc-m1",
+			Credential:    makeCred("acc-m1", "tok-m1"),
+			Status:        common.ChannelStatusEnabled,
+			BaseUrl:       upstream.URL,
+			BalanceDetail: `{"windows":[{"name":{"en":"Credits","zh":"积分"},"used":100,"limit":100,"unit":"credits","resetAt":1700000100}]}`,
+			BalanceTime:   1700001000,
+		})
+		require.NoError(t, err)
+		second, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+			Plugin:        "trae",
+			AccountId:     "acc-m2",
+			Credential:    makeCred("acc-m2", "tok-m2"),
+			Status:        common.ChannelStatusEnabled,
+			BaseUrl:       upstream.URL,
+			BalanceDetail: `{"windows":[{"name":{"en":"Credits","zh":"积分"},"used":25,"limit":200,"unit":"credits","resetAt":1700000500}]}`,
+			BalanceTime:   1700002000,
+		})
+		require.NoError(t, err)
+		require.NoError(t, model.DB.Create(&model.ChannelUpstreamAccount{ChannelId: channel.Id, AccountId: first.Id, Sort: 0}).Error)
+		require.NoError(t, model.DB.Create(&model.ChannelUpstreamAccount{ChannelId: channel.Id, AccountId: second.Id, Sort: 1}).Error)
+		model.LoadUpstreamAccountCache()
+
+		detail, updatedTime := service.ManagedChannelBalanceDetail(channel)
+		require.NotNil(t, detail)
+		assert.Equal(t, int64(1700002000), updatedTime)
+		require.Len(t, detail.Keys, 2)
+		require.Len(t, detail.Windows, 1)
+		assert.Equal(t, 125.0, detail.Windows[0].Used)
+		assert.Equal(t, 300.0, detail.Windows[0].Limit)
+		assert.Equal(t, int64(1700000500), detail.Windows[0].ResetAt)
+	})
 }

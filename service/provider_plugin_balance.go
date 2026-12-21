@@ -5,7 +5,9 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -93,6 +95,102 @@ func UpdatePluginKeyBalances(channel *model.Channel, balances map[int]model.Chan
 		}
 		return stored, nil
 	})
+}
+
+// ManagedChannelBalanceDetail aggregates the stored balance details of the
+// upstream accounts bound to a managed plugin channel.
+func ManagedChannelBalanceDetail(channel *model.Channel) (*model.ChannelBalanceDetail, int64) {
+	if channel == nil || model.ManagedUpstreamPluginKey(channel) == "" {
+		return nil, 0
+	}
+	accounts := model.CachedChannelUpstreamAccounts(channel.Id)
+	if len(accounts) == 0 {
+		return nil, 0
+	}
+	if len(accounts) == 1 {
+		account := accounts[0]
+		if account == nil || strings.TrimSpace(account.BalanceDetail) == "" {
+			return nil, 0
+		}
+		var detail model.ChannelBalanceDetail
+		if err := common.Unmarshal([]byte(account.BalanceDetail), &detail); err != nil {
+			return nil, 0
+		}
+		return &detail, account.BalanceTime
+	}
+
+	type aggregatedWindow struct {
+		window              jsplugin.BalanceWindow
+		hasAvailableResetAt bool
+	}
+
+	keys := make(map[string]model.ChannelBalanceDetail, len(accounts))
+	windowsByKey := map[string]*aggregatedWindow{}
+	var windowOrder []string
+	var latestSuccessTime, latestAnyTime int64
+	firstErr := ""
+	for index, account := range accounts {
+		if account == nil || strings.TrimSpace(account.BalanceDetail) == "" {
+			continue
+		}
+		var parsed model.ChannelBalanceDetail
+		if err := common.Unmarshal([]byte(account.BalanceDetail), &parsed); err != nil {
+			continue
+		}
+		keys[strconv.Itoa(index)] = parsed
+		if account.BalanceTime > latestAnyTime {
+			latestAnyTime = account.BalanceTime
+		}
+		if parsed.Error == "" && account.BalanceTime > latestSuccessTime {
+			latestSuccessTime = account.BalanceTime
+		}
+		if firstErr == "" && parsed.Error != "" {
+			firstErr = parsed.Error
+		}
+		for _, w := range parsed.Windows {
+			key := strings.ToLower(strings.TrimSpace(w.Unit)) + "\x00" + w.Name.Text("en") + "\x00" + w.Name.Text("zh")
+			hasAvail := w.Limit > w.Used && w.ResetAt > 0
+			entry, exists := windowsByKey[key]
+			if !exists {
+				windowOrder = append(windowOrder, key)
+				windowsByKey[key] = &aggregatedWindow{window: w, hasAvailableResetAt: hasAvail}
+				continue
+			}
+			entry.window.Used += w.Used
+			entry.window.Limit += w.Limit
+			if hasAvail {
+				if !entry.hasAvailableResetAt || w.ResetAt < entry.window.ResetAt {
+					entry.window.ResetAt = w.ResetAt
+					entry.hasAvailableResetAt = true
+				}
+			} else if !entry.hasAvailableResetAt && w.ResetAt > 0 && (entry.window.ResetAt <= 0 || w.ResetAt < entry.window.ResetAt) {
+				entry.window.ResetAt = w.ResetAt
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, 0
+	}
+
+	agg := model.ChannelBalanceDetail{
+		BalanceResult: sumPluginKeyBalances(keys),
+		Keys:          keys,
+	}
+	if len(windowOrder) > 0 {
+		windows := make([]jsplugin.BalanceWindow, 0, len(windowOrder))
+		for _, key := range windowOrder {
+			windows = append(windows, windowsByKey[key].window)
+		}
+		agg.Windows = windows
+	}
+	if agg.Amount == nil && !agg.Unlimited && len(agg.Windows) == 0 && firstErr != "" {
+		agg.Error = firstErr
+	}
+	updatedTime := latestSuccessTime
+	if updatedTime == 0 {
+		updatedTime = latestAnyTime
+	}
+	return &agg, updatedTime
 }
 
 // sumPluginKeyBalances is a multi-key channel's own result from its keys': the sum

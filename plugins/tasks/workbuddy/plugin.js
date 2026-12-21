@@ -822,7 +822,7 @@ function formatCheckinSummary(prefix, streakDays, credit) {
 export function buildBalanceRequest(ctx) {
   const credential = (ctx && ctx.credential) || {};
   if (!credential.accessToken) {
-    return {error: {message: "WorkBuddy credential has no access token"}};
+    throw new Error("WorkBuddy credential has no access token");
   }
   const realm = normalizeRealm(credential.realm, credential.domain, credential.accessToken);
   const extra = billingStepHeaders(credential);

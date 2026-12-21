@@ -145,6 +145,7 @@
     "0 means unlimited": "0 表示不限",
     "1/{{n}} of monthly quota": "月额度的 1/{{n}}",
     "5-hour request limit": "5 小时请求次数上限",
+    "No upstream account is bound to this channel": "该渠道未绑定上游账号",
     "Saving these limits updates existing subscriptions of this plan.": "保存后，该套餐下已有订阅立即按新上限生效。",
     "5-hour token limit": "5 小时 Token 上限",
     "5h requests": "5 小时请求",

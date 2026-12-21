@@ -145,6 +145,7 @@
     "0 means unlimited": "0 means unlimited",
     "1/{{n}} of monthly quota": "1/{{n}} of monthly quota",
     "5-hour request limit": "5-hour request limit",
+    "No upstream account is bound to this channel": "No upstream account is bound to this channel",
     "Saving these limits updates existing subscriptions of this plan.": "Saving these limits updates existing subscriptions of this plan.",
     "5-hour token limit": "5-hour token limit",
     "5h requests": "5h requests",

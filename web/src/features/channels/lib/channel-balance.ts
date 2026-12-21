@@ -23,7 +23,7 @@ import {
   getCurrencyFractionDigits,
   type CurrencyFormatOptions,
 } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
+import { formatCompactNumber, formatNumber } from '@/lib/format'
 
 import type { ChannelBalanceResult, ChannelBalanceWindow } from '../types'
 
@@ -82,6 +82,19 @@ export function formatChannelBalanceSummary(
   if (result?.unlimited) return i18next.t('Unlimited')
   if (result?.amount != null) {
     return formatChannelBalanceAmount(result.amount, result.currency, options)
+  }
+  const singleWindow =
+    result?.windows?.length === 1 ? result.windows[0] : null
+  if (
+    singleWindow &&
+    singleWindow.limit > 0 &&
+    singleWindow.unit?.trim().toLowerCase() === 'credits'
+  ) {
+    const remaining = Math.max(0, singleWindow.limit - singleWindow.used)
+    const formatted = options.compact
+      ? formatCompactNumber(remaining, options.locale)
+      : formatNumber(remaining, options.locale)
+    return `${formatted} ${i18next.t('Credits')}`
   }
   const percent = getChannelBalanceUsedPercent(result?.windows)
   if (result && percent !== null) {
