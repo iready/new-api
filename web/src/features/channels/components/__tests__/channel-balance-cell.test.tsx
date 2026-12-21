@@ -230,8 +230,8 @@ test('a single credits window shows remaining credits inline, refreshes via API,
   })
 
   const user = userEvent.setup()
-  renderCell(
-    pluginChannel('with-balance', {
+  renderCell({
+    ...pluginChannel('with-balance', {
       amount: null,
       currency: '',
       unlimited: false,
@@ -243,8 +243,15 @@ test('a single credits window shows remaining credits inline, refreshes via API,
           unit: 'credits',
         },
       ],
-    })
-  )
+    }),
+    used_quota: 500_000,
+  })
+
+  // Both used and remaining unify on credits inline; gateway billed quota stays in the used tooltip
+  const usedBadgeText = await screen.findByText('100 Credits')
+  await user.hover(usedBadgeText)
+  expect(await screen.findByText('Used: 100 Credits')).toBeVisible()
+  expect(screen.getByText('Used Quota: $1')).toBeVisible()
 
   // 2,050 Credits exceeds 8 chars, so inline switches to compact while hover keeps the exact value
   const badgeText = await screen.findByText('2.1K Credits')
@@ -255,9 +262,11 @@ test('a single credits window shows remaining credits inline, refreshes via API,
   expect(screen.getByText(/^Last updated:/)).toBeVisible()
 
   await act(() => i18next.changeLanguage('zhCN'))
+  expect(await screen.findByText('100 积分')).toBeInTheDocument()
   expect(await screen.findByText('2,050 积分')).toBeInTheDocument()
 
   await act(() => i18next.changeLanguage('zhTW'))
+  expect(await screen.findByText('100 積分')).toBeInTheDocument()
   expect(await screen.findByText('2,050 積分')).toBeInTheDocument()
 
   await act(() => i18next.changeLanguage('en'))

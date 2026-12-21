@@ -91,7 +91,9 @@ import {
 } from '../lib'
 import {
   formatChannelBalanceSummary,
+  formatCreditsAmount,
   getChannelBalanceUsedPercent,
+  getSingleCreditsBalanceWindow,
 } from '../lib/channel-balance'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
@@ -357,6 +359,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   const usedQuota = channel.used_quota || 0
   const balanceQueryable = useChannelBalanceQueryable(channel)
   const detail = channel.balance_detail
+  const creditsWindow =
+    balanceQueryable && !isTagRow ? getSingleCreditsBalanceWindow(detail) : null
   const usedPercent = getChannelBalanceUsedPercent(detail?.windows)
   const ownCurrency =
     detail?.amount != null &&
@@ -382,7 +386,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     showSymbol: layout !== 'card',
   } as const
   // Precise values are kept for the tooltip; long values are shown compactly inline.
-  const usedFull = withSuffix(
+  const quotaUsedFull = withSuffix(
     formatQuotaWithCurrency(usedQuota, {
       digitsLarge: 2,
       digitsSmall: 4,
@@ -390,7 +394,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
       showSymbol: layout !== 'card',
     })
   )
-  const usedDisplay =
+  let usedFull = quotaUsedFull
+  let usedDisplay =
     usedFull.length > MAX_INLINE_BALANCE_CHARS
       ? withSuffix(
           formatQuotaWithCurrency(usedQuota, {
@@ -400,6 +405,13 @@ export function BalanceCell({ channel }: { channel: Channel }) {
           })
         )
       : usedFull
+  if (creditsWindow) {
+    usedFull = formatCreditsAmount(creditsWindow.used, { locale })
+    usedDisplay =
+      usedFull.length > MAX_INLINE_BALANCE_CHARS
+        ? formatCreditsAmount(creditsWindow.used, { compact: true, locale })
+        : usedFull
+  }
   let remainingFull = withSuffix(
     formatCurrencyFromUSD(balance, balanceFormatOptions)
   )
@@ -461,8 +473,13 @@ export function BalanceCell({ channel }: { channel: Channel }) {
               />
             }
           />
-          <TooltipContent>
+          <TooltipContent className='flex-col items-start'>
             <p>{sensitiveVisible ? usedLabel : maskedUsedLabel}</p>
+            {sensitiveVisible && creditsWindow && (
+              <p>
+                {t('Used Quota')}: {quotaUsedFull}
+              </p>
+            )}
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -589,8 +606,13 @@ export function BalanceCell({ channel }: { channel: Channel }) {
               />
             }
           />
-          <TooltipContent>
+          <TooltipContent className='flex-col items-start'>
             <p>{sensitiveVisible ? usedLabel : maskedUsedLabel}</p>
+            {sensitiveVisible && creditsWindow && (
+              <p>
+                {t('Used Quota')}: {quotaUsedFull}
+              </p>
+            )}
           </TooltipContent>
         </Tooltip>
         <Tooltip>

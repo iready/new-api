@@ -71,6 +71,38 @@ export function getChannelBalanceUsedPercent(
 }
 
 /**
+ * Returns the single credits window when the upstream reports balance solely as
+ * a credits quota window (for example Trae or WorkBuddy).
+ */
+export function getSingleCreditsBalanceWindow(
+  result: ChannelBalanceResult | null | undefined
+): ChannelBalanceWindow | null {
+  if (result?.unlimited || result?.amount != null) return null
+  const singleWindow =
+    result?.windows?.length === 1 ? result.windows[0] : null
+  if (
+    singleWindow &&
+    singleWindow.limit > 0 &&
+    singleWindow.unit?.trim().toLowerCase() === 'credits'
+  ) {
+    return singleWindow
+  }
+  return null
+}
+
+/** Format a credits quantity in the viewer locale with the localized Credits label. */
+export function formatCreditsAmount(
+  amount: number,
+  options: CurrencyFormatOptions = {}
+): string {
+  const value = Math.max(0, amount)
+  const formatted = options.compact
+    ? formatCompactNumber(value, options.locale)
+    : formatNumber(value, options.locale)
+  return `${formatted} ${i18next.t('Credits')}`
+}
+
+/**
  * The short form of a balance: unlimited, the amount in its own currency, or
  * how full its fullest window is. Without a result it is the USD balance.
  */
@@ -83,18 +115,9 @@ export function formatChannelBalanceSummary(
   if (result?.amount != null) {
     return formatChannelBalanceAmount(result.amount, result.currency, options)
   }
-  const singleWindow =
-    result?.windows?.length === 1 ? result.windows[0] : null
-  if (
-    singleWindow &&
-    singleWindow.limit > 0 &&
-    singleWindow.unit?.trim().toLowerCase() === 'credits'
-  ) {
-    const remaining = Math.max(0, singleWindow.limit - singleWindow.used)
-    const formatted = options.compact
-      ? formatCompactNumber(remaining, options.locale)
-      : formatNumber(remaining, options.locale)
-    return `${formatted} ${i18next.t('Credits')}`
+  const creditsWindow = getSingleCreditsBalanceWindow(result)
+  if (creditsWindow) {
+    return formatCreditsAmount(creditsWindow.limit - creditsWindow.used, options)
   }
   const percent = getChannelBalanceUsedPercent(result?.windows)
   if (result && percent !== null) {
