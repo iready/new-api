@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   batchUpdateChannelFields,
@@ -99,7 +100,7 @@ export function ChannelBatchSyncDialog({
 
   const groupsQuery = useQuery({
     queryKey: ['groups'],
-    queryFn: async () => (await getGroups()).data ?? [],
+    queryFn: async () => requireServerSuccess(await getGroups()),
     enabled: open,
   })
 
@@ -186,7 +187,8 @@ export function ChannelBatchSyncDialog({
   }, [targets, allChannelsQuery.data])
 
   const groupOptions = useMemo(() => {
-    const all = new Set([...(groupsQuery.data ?? []), ...groups])
+    const raw = groupsQuery.data?.data
+    const all = new Set([...(Array.isArray(raw) ? raw : []), ...groups])
     return [...all].map((value) => ({ label: value, value }))
   }, [groupsQuery.data, groups])
 
