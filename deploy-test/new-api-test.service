@@ -1,0 +1,17 @@
+[Unit]
+Description=New API (LAN test server)
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/app/new-api
+EnvironmentFile=/home/app/new-api/new-api.env
+ExecStart=/home/app/new-api/new-api --port 3000 --log-dir /home/app/new-api/logs
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

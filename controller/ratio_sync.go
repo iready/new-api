@@ -211,7 +211,8 @@ func modelPricingSyncValues(data map[string]any, name string) map[string]any {
 func FetchUpstreamRatios(c *gin.Context) {
 	var req struct {
 		dto.UpstreamRequest
-		IncludeUnchanged bool `json:"include_unchanged"`
+		IncludeUnchanged bool     `json:"include_unchanged"`
+		TargetModels     []string `json:"target_models"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.SysError(common.LogText("failed to bind upstream request: %s", err.Error()))
@@ -574,6 +575,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 	close(ch)
 
 	localData := effectivePricingSyncData(getLocalPricingSyncData())
+	targetModels := collectAlignmentTargets(localData, req.TargetModels)
 
 	var testResults []dto.TestResult
 	var successfulChannels []struct {
@@ -593,10 +595,11 @@ func FetchUpstreamRatios(c *gin.Context) {
 				Name:   r.Name,
 				Status: "success",
 			})
+			aligned := alignUpstreamModelNames(effectivePricingSyncData(r.Data), targetModels)
 			successfulChannels = append(successfulChannels, struct {
 				name string
 				data map[string]any
-			}{name: r.Name, data: effectivePricingSyncData(r.Data)})
+			}{name: r.Name, data: aligned})
 		}
 	}
 
@@ -653,6 +656,98 @@ func FetchUpstreamRatios(c *gin.Context) {
 			"test_results": testResults,
 		},
 	})
+}
+
+// collectAlignmentTargets merges local priced models and explicit target_models
+// from the request so upstream keys that differ only by letter case can be
+// aligned to the exact local/channel model name when the match is unambiguous.
+func collectAlignmentTargets(localData map[string]any, requested []string) []string {
+	seen := make(map[string]struct{})
+	targets := make([]string, 0, len(requested))
+	add := func(name string) {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		targets = append(targets, trimmed)
+	}
+	for _, name := range requested {
+		add(name)
+	}
+	for _, field := range pricingSyncFields {
+		for name := range valueMap(localData[field]) {
+			add(name)
+		}
+	}
+	return targets
+}
+
+// alignUpstreamModelNames renames an upstream model key to a target model name
+// when: (1) the target is not already present verbatim in the upstream,
+// (2) exactly one target maps to that lower-case key, and (3) exactly one
+// upstream model matches that lower-case key. Ambiguous matches are skipped.
+func alignUpstreamModelNames(upstreamData map[string]any, targets []string) map[string]any {
+	if len(upstreamData) == 0 || len(targets) == 0 {
+		return upstreamData
+	}
+	targetsByLower := make(map[string][]string, len(targets))
+	for _, target := range targets {
+		lower := strings.ToLower(target)
+		targetsByLower[lower] = append(targetsByLower[lower], target)
+	}
+	upstreamNames := make(map[string]struct{})
+	for _, field := range pricingSyncFields {
+		for name := range valueMap(upstreamData[field]) {
+			upstreamNames[name] = struct{}{}
+		}
+	}
+	upstreamByLower := make(map[string][]string, len(upstreamNames))
+	for name := range upstreamNames {
+		lower := strings.ToLower(name)
+		upstreamByLower[lower] = append(upstreamByLower[lower], name)
+	}
+	rename := make(map[string]string)
+	for lower, targetList := range targetsByLower {
+		if len(targetList) != 1 {
+			continue
+		}
+		target := targetList[0]
+		if _, exact := upstreamNames[target]; exact {
+			continue
+		}
+		candidates := upstreamByLower[lower]
+		if len(candidates) != 1 {
+			continue
+		}
+		if candidates[0] != target {
+			rename[candidates[0]] = target
+		}
+	}
+	if len(rename) == 0 {
+		return upstreamData
+	}
+	aligned := make(map[string]any, len(upstreamData))
+	for key, raw := range upstreamData {
+		m := valueMap(raw)
+		if m == nil {
+			aligned[key] = raw
+			continue
+		}
+		copied := make(map[string]any, len(m))
+		for name, val := range m {
+			if target, ok := rename[name]; ok {
+				copied[target] = val
+			} else {
+				copied[name] = val
+			}
+		}
+		aligned[key] = copied
+	}
+	return aligned
 }
 
 func buildDifferences(localData map[string]any, successfulChannels []struct {

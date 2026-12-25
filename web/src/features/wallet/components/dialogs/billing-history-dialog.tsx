@@ -35,6 +35,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Select,
   SelectContent,
@@ -45,15 +46,13 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
-
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
   getStatusConfig,
   getPaymentMethodName,
   formatTimestamp,
 } from '../../lib/billing'
+import { formatYuanText } from '../../lib'
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -78,9 +77,16 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
+    handleAuditOffline,
+    openReceipt,
   } = useBillingHistory()
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
+  const [auditTrade, setAuditTrade] = useState<{
+    tradeNo: string
+    pass: boolean
+  } | null>(null)
+  const [auditExplain, setAuditExplain] = useState('')
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
   const totalPages = Math.ceil(total / pageSize)
@@ -91,6 +97,19 @@ export function BillingHistoryDialog({
       if (success) {
         setConfirmTradeNo(null)
       }
+    }
+  }
+
+  const handleConfirmAudit = async () => {
+    if (!auditTrade) return
+    const success = await handleAuditOffline(
+      auditTrade.tradeNo,
+      auditTrade.pass,
+      auditExplain.trim()
+    )
+    if (success) {
+      setAuditTrade(null)
+      setAuditExplain('')
     }
   }
 
@@ -248,11 +267,7 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {formatYuanText(record.amount)}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -260,13 +275,86 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {formatYuanText(record.money)}
                           </div>
                         </div>
+                        {record.payment_method === 'offline' && record.trans_no && (
+                          <div className='space-y-1'>
+                            <Label className='text-muted-foreground text-xs'>
+                              {t('Transfer serial number')}
+                            </Label>
+                            <div className='text-sm font-medium'>
+                              {record.trans_no}
+                            </div>
+                          </div>
+                        )}
+                        {record.remark ? (
+                          <div className='col-span-2 space-y-1 sm:col-span-3'>
+                            <Label className='text-muted-foreground text-xs'>
+                              {t('Remark')}
+                            </Label>
+                            <div className='text-sm'>{record.remark}</div>
+                          </div>
+                        ) : null}
+                        {record.operate_explain ? (
+                          <div className='col-span-2 space-y-1 sm:col-span-3'>
+                            <Label className='text-muted-foreground text-xs'>
+                              {t('Review note')}
+                            </Label>
+                            <div className='text-sm'>{record.operate_explain}</div>
+                          </div>
+                        ) : null}
                       </div>
 
+                      {record.payment_method === 'offline' && record.receipt_image ? (
+                        <div className='mt-3'>
+                          <Button
+                            size='sm'
+                            variant='ghost'
+                            onClick={() => openReceipt(record.trade_no)}
+                          >
+                            {t('View receipt')}
+                          </Button>
+                        </div>
+                      ) : null}
+
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
+                      {isAdmin &&
+                        record.status === 'pending' &&
+                        record.payment_method === 'offline' && (
+                          <div className='mt-4 flex justify-end gap-2'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={completing}
+                              onClick={() => {
+                                setAuditExplain('')
+                                setAuditTrade({
+                                  tradeNo: record.trade_no,
+                                  pass: false,
+                                })
+                              }}
+                            >
+                              {t('Reject')}
+                            </Button>
+                            <Button
+                              size='sm'
+                              disabled={completing}
+                              onClick={() => {
+                                setAuditExplain('')
+                                setAuditTrade({
+                                  tradeNo: record.trade_no,
+                                  pass: true,
+                                })
+                              }}
+                            >
+                              {t('Approve')}
+                            </Button>
+                          </div>
+                        )}
+                      {isAdmin &&
+                        record.status === 'pending' &&
+                        record.payment_method !== 'offline' && (
                         <div className='mt-4 flex justify-end'>
                           <Button
                             size='sm'
@@ -343,6 +431,50 @@ export function BillingHistoryDialog({
             <AlertDialogAction
               onClick={handleConfirmComplete}
               disabled={completing}
+            >
+              {completing ? t('Processing...') : t('Confirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={!!auditTrade}
+        onOpenChange={(open) => {
+          if (!open) {
+            setAuditTrade(null)
+            setAuditExplain('')
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {auditTrade?.pass ? t('Approve') : t('Reject')}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {auditTrade?.pass
+                ? t(
+                    'Approve this offline topup? The user will be credited with the corresponding quota.'
+                  )
+                : t('Reject this offline topup? Quota will not be added.')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <Textarea
+            value={auditExplain}
+            onChange={(e) => setAuditExplain(e.target.value)}
+            placeholder={t('Review note')}
+            maxLength={200}
+          />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={completing}>
+              {t('Cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmAudit}
+              disabled={
+                completing || (!auditTrade?.pass && auditExplain.trim() === '')
+              }
             >
               {completing ? t('Processing...') : t('Confirm')}
             </AlertDialogAction>

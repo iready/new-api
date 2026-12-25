@@ -1,0 +1,14 @@
+[Unit]
+Description=New API test (3000) DNAT to centos-01 VM
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -t nat -C PREROUTING -p tcp --dport 3000 -j DNAT --to-destination 192.168.122.10:3000 2>/dev/null || iptables -t nat -I PREROUTING -p tcp --dport 3000 -j DNAT --to-destination 192.168.122.10:3000'
+ExecStart=/bin/sh -c 'iptables -C FORWARD -p tcp -d 192.168.122.10 --dport 3000 -j ACCEPT 2>/dev/null || iptables -I FORWARD -p tcp -d 192.168.122.10 --dport 3000 -j ACCEPT'
+ExecStop=/bin/sh -c 'iptables -t nat -D PREROUTING -p tcp --dport 3000 -j DNAT --to-destination 192.168.122.10:3000 2>/dev/null || true'
+ExecStop=/bin/sh -c 'iptables -D FORWARD -p tcp -d 192.168.122.10 --dport 3000 -j ACCEPT 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target

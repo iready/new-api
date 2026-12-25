@@ -24,7 +24,7 @@ import type {
   VisibilityState,
   SortingState,
 } from '@tanstack/react-table'
-import { Copy, Plus } from 'lucide-react'
+import { Copy, Plus, Trash2 } from 'lucide-react'
 import {
   useState,
   useMemo,
@@ -38,6 +38,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableBulkActions,
   DataTableToolbar,
@@ -178,6 +179,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
   const [globalFilter, setGlobalFilter] = useState('')
   const [toolbarVersion, setToolbarVersion] = useState(0)
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
   const editorPanelRef = useRef<ModelPricingEditorPanelHandle>(null)
   // Read through a ref so the table column definitions (and therefore every
   // rendered cell) do not need to be rebuilt each time a row is opened for
@@ -471,8 +473,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
     []
   )
 
-  const handleDelete = useCallback(
-    (name: string) => {
+  const handleDeleteMany = useCallback(
+    (names: string[]) => {
+      if (names.length === 0) return
+      const remove = new Set(names)
       const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
         fallback: {},
         silent: true,
@@ -514,22 +518,25 @@ const ModelRatioVisualEditorComponent = forwardRef<
         { fallback: {}, silent: true }
       )
 
-      delete priceMap[name]
-      delete ratioMap[name]
-      delete cacheMap[name]
-      delete createCacheMap[name]
-      delete completionMap[name]
-      delete imageMap[name]
-      delete audioMap[name]
-      delete audioCompletionMap[name]
-      delete billingModeMap[name]
-      delete billingExprMap[name]
+      for (const name of remove) {
+        delete priceMap[name]
+        delete ratioMap[name]
+        delete cacheMap[name]
+        delete createCacheMap[name]
+        delete completionMap[name]
+        delete imageMap[name]
+        delete audioMap[name]
+        delete audioCompletionMap[name]
+        delete billingModeMap[name]
+        delete billingExprMap[name]
+      }
       const pluginExprMap = safeJsonParse<Record<string, string>>(
         pluginBillingExpr,
         { fallback: {} }
       )
       for (const variant of Object.keys(pluginExprMap)) {
-        if (splitPluginBillingExprKey(variant)?.[1] === name) {
+        const model = splitPluginBillingExprKey(variant)?.[1]
+        if (model && remove.has(model)) {
           delete pluginExprMap[variant]
         }
       }
@@ -558,7 +565,12 @@ const ModelRatioVisualEditorComponent = forwardRef<
         JSON.stringify(billingExprMap, null, 2)
       )
 
-      if (editingModelNameRef.current === name) closeEditor()
+      if (
+        editingModelNameRef.current &&
+        remove.has(editingModelNameRef.current)
+      ) {
+        closeEditor()
+      }
     },
     [
       closeEditor,
@@ -575,6 +587,13 @@ const ModelRatioVisualEditorComponent = forwardRef<
       pluginBillingExpr,
       onChange,
     ]
+  )
+
+  const handleDelete = useCallback(
+    (name: string) => {
+      handleDeleteMany([name])
+    },
+    [handleDeleteMany]
   )
 
   // Puts one model's saved price, provider prices included, back into the
@@ -711,6 +730,22 @@ const ModelRatioVisualEditorComponent = forwardRef<
       })
     )
   }, [editData, editorOpen, persistPricingData, t, table])
+
+  const selectedModelCount = table.getFilteredSelectedRowModel().rows.length
+
+  const handleBatchDelete = useCallback(() => {
+    const names = table
+      .getFilteredSelectedRowModel()
+      .rows.map((row) => row.original.name)
+    handleDeleteMany(names)
+    table.resetRowSelection()
+    setBatchDeleteOpen(false)
+    toast.success(
+      t('Removed pricing for {{count}} models. Save to apply.', {
+        count: names.length,
+      })
+    )
+  }, [handleDeleteMany, t, table])
 
   useImperativeHandle(
     ref,
@@ -953,7 +988,29 @@ const ModelRatioVisualEditorComponent = forwardRef<
             ? t('Copy {{name}} pricing', { name: editData.name })
             : t('Open a source model first')}
         </Button>
+        <Button
+          size='sm'
+          variant='destructive'
+          disabled={filterMode === 'unset' || selectedModelCount === 0}
+          onClick={() => setBatchDeleteOpen(true)}
+        >
+          <Trash2 data-icon='inline-start' />
+          {t('Delete selected models')}
+        </Button>
       </DataTableBulkActions>
+
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        onOpenChange={setBatchDeleteOpen}
+        title={t('Delete selected models')}
+        desc={t(
+          'Remove pricing for {{count}} selected models? Save afterwards to apply. Channel models are not removed.',
+          { count: selectedModelCount }
+        )}
+        confirmText={t('Delete')}
+        destructive
+        handleConfirm={handleBatchDelete}
+      />
 
       {isMobile && (
         <ModelPricingSheet

@@ -11,6 +11,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/shopspring/decimal"
 
@@ -88,10 +89,9 @@ func calcViolationFeeQuota(amount, groupRatio float64) int {
 	if groupRatio <= 0 {
 		return 0
 	}
-	quota := common.QuotaFromDecimal(decimal.NewFromFloat(amount).
+	quota := common.QuotaFromDecimal(operation_setting.ScaleUSDQuota(decimal.NewFromFloat(amount).
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
-		Mul(decimal.NewFromFloat(groupRatio)).
-		Round(0))
+		Mul(decimal.NewFromFloat(groupRatio))))
 	if quota <= 0 {
 		return 0
 	}

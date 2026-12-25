@@ -377,6 +377,11 @@ func migrateDB() error {
 		&CasbinRule{},
 		&AuthzRole{},
 		&UserAccessToken{},
+		&FinanceLedger{},
+		&FinancePending{},
+		&FinanceDiff{},
+		&UpstreamAccount{},
+		&ChannelUpstreamAccount{},
 	)
 	if err != nil {
 		return err
@@ -390,6 +395,10 @@ func migrateDB() error {
 	if err := InitializeExternalIdentityClaims(); err != nil {
 		return err
 	}
+	if err := migrateTopUpYuanColumns(); err != nil {
+		return err
+	}
+	MigrateUpstreamAccounts()
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {
 			return err

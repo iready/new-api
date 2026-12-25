@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { z } from 'zod'
 
-import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
+import {
+  getCurrencyDisplay,
+  getCurrencyFractionDigits,
+} from '@/lib/currency'
+import { parseQuotaFromDollars, quotaUnitsToEditableAmount } from '@/lib/format'
 
 import type { SubscriptionPlan, PlanPayload } from '../types'
 
@@ -45,6 +49,10 @@ export function getPlanFormSchema(t: TFunction) {
     allow_wallet_overflow: z.boolean(),
     max_purchase_per_user: z.coerce.number().min(0),
     total_amount: z.coerce.number().min(0),
+    limit_tokens_5h: z.coerce.number().min(0),
+    limit_requests_5h: z.coerce.number().min(0),
+    limit_tokens_week: z.coerce.number().min(0),
+    limit_requests_week: z.coerce.number().min(0),
     upgrade_group: z.string().optional(),
     downgrade_group: z.string().optional(),
     stripe_price_id: z.string().optional(),
@@ -70,6 +78,10 @@ export const PLAN_FORM_DEFAULTS: PlanFormValues = {
   allow_wallet_overflow: true,
   max_purchase_per_user: 0,
   total_amount: 0,
+  limit_tokens_5h: 0,
+  limit_requests_5h: 0,
+  limit_tokens_week: 0,
+  limit_requests_week: 0,
   upgrade_group: '',
   downgrade_group: '',
   stripe_price_id: '',
@@ -77,11 +89,27 @@ export const PLAN_FORM_DEFAULTS: PlanFormValues = {
   waffo_pancake_product_id: '',
 }
 
+function displayPriceRate(): number {
+  const { meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens' || meta.exchangeRate <= 0) return 1
+  return meta.exchangeRate
+}
+
+/** Form price is display currency. The plan row stores USD. */
+function displayPriceToUsd(amount: number): number {
+  return Number((amount / displayPriceRate()).toFixed(6))
+}
+
+function usdPriceToDisplay(usd: number): number {
+  const amount = usd * displayPriceRate()
+  return Number(amount.toFixed(getCurrencyFractionDigits(amount)))
+}
+
 export function planToFormValues(plan: SubscriptionPlan): PlanFormValues {
   return {
     title: plan.title || '',
     subtitle: plan.subtitle || '',
-    price_amount: Number(plan.price_amount || 0),
+    price_amount: usdPriceToDisplay(Number(plan.price_amount || 0)),
     duration_unit: plan.duration_unit || 'month',
     duration_value: Number(plan.duration_value || 1),
     custom_seconds: Number(plan.custom_seconds || 0),
@@ -92,7 +120,11 @@ export function planToFormValues(plan: SubscriptionPlan): PlanFormValues {
     allow_balance_pay: plan.allow_balance_pay !== false,
     allow_wallet_overflow: plan.allow_wallet_overflow !== false,
     max_purchase_per_user: Number(plan.max_purchase_per_user || 0),
-    total_amount: quotaUnitsToDollars(Number(plan.total_amount || 0)),
+    total_amount: quotaUnitsToEditableAmount(Number(plan.total_amount || 0)),
+    limit_tokens_5h: Number(plan.limit_tokens_5h || 0),
+    limit_requests_5h: Number(plan.limit_requests_5h || 0),
+    limit_tokens_week: Number(plan.limit_tokens_week || 0),
+    limit_requests_week: Number(plan.limit_requests_week || 0),
     upgrade_group: plan.upgrade_group || '',
     downgrade_group: plan.downgrade_group || '',
     stripe_price_id: plan.stripe_price_id || '',
@@ -105,7 +137,7 @@ export function formValuesToPlanPayload(values: PlanFormValues): PlanPayload {
   return {
     plan: {
       ...values,
-      price_amount: Number(values.price_amount || 0),
+      price_amount: displayPriceToUsd(Number(values.price_amount || 0)),
       currency: 'USD',
       duration_value: Number(values.duration_value || 0),
       custom_seconds: Number(values.custom_seconds || 0),
@@ -117,6 +149,10 @@ export function formValuesToPlanPayload(values: PlanFormValues): PlanPayload {
       sort_order: Number(values.sort_order || 0),
       max_purchase_per_user: Number(values.max_purchase_per_user || 0),
       total_amount: parseQuotaFromDollars(Number(values.total_amount || 0)),
+      limit_tokens_5h: Math.floor(Number(values.limit_tokens_5h || 0)),
+      limit_requests_5h: Math.floor(Number(values.limit_requests_5h || 0)),
+      limit_tokens_week: Math.floor(Number(values.limit_tokens_week || 0)),
+      limit_requests_week: Math.floor(Number(values.limit_requests_week || 0)),
       upgrade_group: values.upgrade_group || '',
       downgrade_group: values.downgrade_group || '',
     },

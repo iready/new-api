@@ -132,12 +132,52 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		// A channel whose every bound account (or key) is parked must not kill
+		// the request: fall through to the next channel the way a relay retry
+		// would, until a channel yields a usable key or candidates run out.
+		seen := map[int]bool{}
+		for fallthroughs := 0; setupErr != nil && ChannelFallthroughable(setupErr) && fallthroughs <= common.RetryTimes; fallthroughs++ {
+			if channel != nil {
+				if seen[channel.Id] {
+					break
+				}
+				seen[channel.Id] = true
+			}
+			next, _, selectErr := service.SelectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
+				Ctx:         c,
+				ModelName:   modelRequest.Model,
+				TokenGroup:  usingGroup,
+				RequestPath: c.Request.URL.Path,
+				Retry:       common.GetPointer(fallthroughs + 1),
+			})
+			if selectErr != nil || next == nil || (channel != nil && next.Id == channel.Id) {
+				break
+			}
+			channel = next
+			setupErr = SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		}
+		if setupErr != nil {
+			abortWithOpenAiMessage(c, setupErr.StatusCode, setupErr.Error(), setupErr.GetErrorCode())
+			return
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}
+}
+
+// ChannelFallthroughable reports a selection failure that another channel
+// could still answer: the selected channel's keys or bound accounts are all
+// parked or cooling. Configuration mistakes are not fallthroughable.
+func ChannelFallthroughable(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.StatusCode == http.StatusTooManyRequests ||
+		err.GetErrorCode() == types.ErrorCodeChannelNoAvailableKey
 }
 
 // noAvailableChannelMessage logs candidate plugin keys under the request ID.
@@ -715,11 +755,29 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
-	key, index, newAPIError := channel.GetNextEnabledKey()
+	var triedAccountIDs []int
+	if existing, exists := common.GetContextKey(c, constant.ContextKeyTriedUpstreamAccountIds); exists && existing != nil {
+		if ids, ok := existing.([]int); ok {
+			triedAccountIDs = ids
+		}
+	}
+	key, index, pickedAccount, poolSize, newAPIError := channel.GetNextEnabledAccount(modelName, triedAccountIDs)
 	if newAPIError != nil {
 		return newAPIError
 	}
-	if channel.ChannelInfo.IsMultiKey {
+	if pickedAccount != nil {
+		label := strings.TrimSpace(pickedAccount.Label)
+		if label == "" {
+			label = pickedAccount.AccountId
+		}
+		common.SetContextKey(c, constant.ContextKeyUpstreamAccountId, pickedAccount.Id)
+		common.SetContextKey(c, constant.ContextKeyUpstreamAccountLabel, label)
+		common.SetContextKey(c, constant.ContextKeyTriedUpstreamAccountIds, append(append([]int(nil), triedAccountIDs...), pickedAccount.Id))
+	} else {
+		common.SetContextKey(c, constant.ContextKeyUpstreamAccountId, 0)
+		common.SetContextKey(c, constant.ContextKeyUpstreamAccountLabel, "")
+	}
+	if channel.ChannelInfo.IsMultiKey || poolSize > 1 {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
 		common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, index)
 	} else {

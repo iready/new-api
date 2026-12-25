@@ -731,6 +731,50 @@ func RevokeAllUserSessions(userID int, reason string) (int64, error) {
 	return revokeUserSessions(userID, "", reason)
 }
 
+// EvictOldestActiveUserSessions revokes the least-recently-active unexpired
+// sessions for a user until at most maxKeep active sessions remain. Each
+// eviction goes through RevokeUserSession so Redis deny fences and tombstones
+// are updated immediately.
+func EvictOldestActiveUserSessions(userID int, maxKeep int, now int64, reason string) (int, error) {
+	if userID <= 0 {
+		return 0, ErrUserSessionInvalid
+	}
+	if maxKeep < 0 {
+		maxKeep = 0
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	var activeCount int64
+	if err := DB.Model(&UserSession{}).
+		Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now).
+		Count(&activeCount).Error; err != nil {
+		return 0, err
+	}
+	excess := int(activeCount) - maxKeep
+	if excess <= 0 {
+		return 0, nil
+	}
+	var oldest []UserSession
+	if err := DB.Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now).
+		Order("last_active_at ASC, created_at ASC, sid ASC").
+		Limit(excess).
+		Find(&oldest).Error; err != nil {
+		return 0, err
+	}
+	evicted := 0
+	for i := range oldest {
+		revoked, err := RevokeUserSession(userID, oldest[i].SID, reason)
+		if err != nil {
+			return evicted, err
+		}
+		if revoked {
+			evicted++
+		}
+	}
+	return evicted, nil
+}
+
 func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
 	if userID <= 0 {
 		return 0, ErrUserSessionInvalid

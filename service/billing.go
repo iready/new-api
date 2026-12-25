@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -87,6 +88,11 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 
 		if err := relayInfo.Billing.Settle(actualQuota); err != nil {
 			return err
+		}
+		if relayInfo.BillingSource == BillingSourceSubscription && relayInfo.SettledTokens > 0 {
+			if err := model.SetSubscriptionPreConsumeTokens(relayInfo.RequestId, int64(relayInfo.SettledTokens)); err != nil {
+				logger.LogError(ctx, common.LogText("error writing subscription window tokens: %s", err.Error()))
+			}
 		}
 
 		// 发送额度通知（订阅计费使用订阅剩余额度）

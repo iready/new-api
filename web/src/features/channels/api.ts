@@ -102,7 +102,8 @@ export type TaskPluginOption = {
   icon?: string
   hasIcon?: boolean
   baseUrl?: string
-  models: string[]
+  /** Empty or null for a provider plugin, whose models an administrator types. */
+  models?: string[] | null
   channelTypes?: number[] | null
   upstreams?: string[] | null
   /** The plugin can submit tasks. */
@@ -295,6 +296,31 @@ export async function batchUpdateChannelStatus(
   const res = await api.post(
     '/api/channel/status/batch',
     { ids, status },
+    channelActionConfig()
+  )
+  return res.data
+}
+
+/**
+ * Overwrite model settings on several channels at once. A field that is
+ * omitted is left untouched; a field that is present replaces the stored
+ * value on every listed channel.
+ */
+export async function batchUpdateChannelFields(params: {
+  ids: number[]
+  models?: string
+  model_mapping?: string
+  group?: string
+  priority?: number
+  weight?: number
+  param_override?: string
+  header_override?: string
+  status_code_mapping?: string
+  auto_ban?: number
+}): Promise<{ success: boolean; message?: string; data?: number }> {
+  const res = await api.post(
+    '/api/channel/fields/batch',
+    params,
     channelActionConfig()
   )
   return res.data

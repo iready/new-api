@@ -30,18 +30,17 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
 
 import { DEFAULT_DISCOUNT_RATE } from '../../constants'
-import { formatCurrency, getPaymentIcon } from '../../lib'
+import { formatCurrency, formatYuanText, getPaymentIcon } from '../../lib'
 import type { PaymentMethod } from '../../types'
 
 interface PaymentConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onConfirm: () => void
-  topupAmount: number
-  paymentAmount: number
+  topupAmount: string
+  paymentAmount: string
   paymentMethod: PaymentMethod | undefined
   calculating: boolean
   processing: boolean
@@ -59,12 +58,13 @@ export function PaymentConfirmDialog({
   calculating,
   processing,
   discountRate = DEFAULT_DISCOUNT_RATE,
-  usdExchangeRate = 1,
 }: PaymentConfirmDialogProps) {
   const { t } = useTranslation()
-  const hasDiscount = discountRate > 0 && discountRate < 1 && paymentAmount > 0
-  const originalAmount = hasDiscount ? paymentAmount / discountRate : 0
-  const discountAmount = hasDiscount ? originalAmount - paymentAmount : 0
+  const payNumber = Number(paymentAmount)
+  const hasDiscount =
+    discountRate > 0 && discountRate < 1 && Number.isFinite(payNumber) && payNumber > 0
+  const originalAmount = hasDiscount ? payNumber / discountRate : 0
+  const discountAmount = hasDiscount ? originalAmount - payNumber : 0
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -84,11 +84,7 @@ export function PaymentConfirmDialog({
               {t('Topup Amount')}
             </span>
             <span className='text-lg font-semibold'>
-              {formatLocalCurrencyAmount(topupAmount * usdExchangeRate, {
-                digitsLarge: 2,
-                digitsSmall: 2,
-                abbreviate: false,
-              })}
+              {formatYuanText(topupAmount)}
             </span>
           </div>
 
@@ -101,7 +97,7 @@ export function PaymentConfirmDialog({
             ) : (
               <div className='flex items-baseline gap-2'>
                 <span className='text-2xl font-semibold'>
-                  {formatCurrency(paymentAmount)}
+                  {formatYuanText(paymentAmount)}
                 </span>
                 {hasDiscount && (
                   <span className='text-muted-foreground text-sm line-through'>

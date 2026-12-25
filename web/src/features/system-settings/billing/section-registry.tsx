@@ -105,15 +105,23 @@ const BILLING_SECTIONS = [
   {
     id: 'model-pricing',
     titleKey: 'Model Pricing',
-    build: (settings: BillingSettings) => (
-      <RatioSettingsCard
-        titleKey='Model Pricing'
-        modelDefaults={getModelDefaults(settings)}
-        groupDefaults={getGroupDefaults(settings)}
-        toolPricesDefault={settings['tool_price_setting.prices']}
-        visibleTabs={['models', 'unset-models', 'tool-prices', 'upstream-sync']}
-      />
-    ),
+    build: (settings: BillingSettings) => {
+      // Deep link: /system-settings/billing/model-pricing?tab=upstream-sync
+      // is used by the channel editor's unpriced-models warning.
+      const requested = new URLSearchParams(window.location.search).get('tab')
+      const allowed = ['models', 'unset-models', 'tool-prices', 'upstream-sync']
+      const initialTab = requested && allowed.includes(requested) ? requested : undefined
+      return (
+        <RatioSettingsCard
+          titleKey='Model Pricing'
+          modelDefaults={getModelDefaults(settings)}
+          groupDefaults={getGroupDefaults(settings)}
+          toolPricesDefault={settings['tool_price_setting.prices']}
+          visibleTabs={['models', 'unset-models', 'tool-prices', 'upstream-sync']}
+          initialTab={initialTab}
+        />
+      )
+    },
   },
   {
     id: 'group-pricing',

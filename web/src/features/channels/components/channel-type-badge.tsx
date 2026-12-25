@@ -60,7 +60,10 @@ export function ChannelTypeLogo(props: {
   )
 }
 
-export function TaskPluginChannelBadge(props: { pluginKey?: string }) {
+export function TaskPluginChannelBadge(props: {
+  pluginKey?: string
+  realm?: string
+}) {
   const { t } = useTranslation()
   const plugin = useTaskPluginOption(props.pluginKey)
   // Plugins that serve relay routes are not only task plugins.
@@ -73,7 +76,9 @@ export function TaskPluginChannelBadge(props: { pluginKey?: string }) {
     <div
       className='flex max-w-full min-w-0 items-center gap-1.5'
       title={
-        props.pluginKey ? `${kind} · ${label} (${props.pluginKey})` : label
+        props.pluginKey
+          ? `${kind} · ${label} (${props.pluginKey})${props.realm ? ` · ${props.realm.toUpperCase()}` : ''}`
+          : label
       }
     >
       <ProviderBadge
@@ -94,6 +99,16 @@ export function TaskPluginChannelBadge(props: { pluginKey?: string }) {
         <StatusBadge
           label={kind}
           variant='neutral'
+          size='sm'
+          copyable={false}
+          showDot={false}
+          className='shrink-0 text-[10px]'
+        />
+      )}
+      {props.realm && (
+        <StatusBadge
+          label={props.realm === 'intl' ? 'INTL' : 'CN'}
+          variant={props.realm === 'intl' ? 'warning' : 'neutral'}
           size='sm'
           copyable={false}
           showDot={false}

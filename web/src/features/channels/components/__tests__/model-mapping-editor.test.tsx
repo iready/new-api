@@ -61,9 +61,12 @@ test('language changes preserve draft mappings and explain the same direction in
     </I18nextProvider>
   )
   await user.click(screen.getByRole('button', { name: 'Add Mapping' }))
-  await user.type(screen.getByPlaceholderText('gpt-3.5-turbo'), 'client-alias')
   await user.type(
-    screen.getByPlaceholderText('gpt-3.5-turbo-0125'),
+    screen.getByPlaceholderText('deepseek-v4.1-flash'),
+    'client-alias'
+  )
+  await user.type(
+    screen.getByPlaceholderText('hy4flash-free'),
     'provider-model'
   )
 

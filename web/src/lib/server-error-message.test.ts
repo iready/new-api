@@ -94,6 +94,15 @@ describe('server error message mapping', () => {
     }
   })
 
+  test('payment endpoints keep the reason in data and the word error in message', () => {
+    expect(
+      getServerErrorMessage({
+        message: 'error',
+        data: '该流水号已提交过',
+      })
+    ).toBe('该流水号已提交过')
+  })
+
   test('renders an untranslated message_key as English text', () => {
     expect(
       getServerErrorMessage({

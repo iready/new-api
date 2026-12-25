@@ -519,9 +519,12 @@ export function formatQuotaWithCurrency(
 ): string {
   if (quota == null || Number.isNaN(quota)) return '-'
 
-  const { config } = getCurrencyDisplay()
-  const amountUSD = quota / config.quotaPerUnit
-  return formatCurrencyFromUSD(amountUSD, options)
+  const { config, meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens') {
+    const amountUSD = quota / config.quotaPerUnit
+    return formatCurrencyFromUSD(amountUSD, options)
+  }
+  return formatLocalCurrencyAmount(quota / config.quotaPerUnit, options)
 }
 
 /**

@@ -184,6 +184,13 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 	if !ok {
 		return "", errors.New("channel key is not a plugin credential")
 	}
+	// A managed plugin account owns its credential: refresh it once, whichever
+	// channel asked, and never write a channel key.
+	if model.IsManagedUpstreamPlugin(usedCredential.Plugin) {
+		if account := model.CachedUpstreamAccountByKey(usedCredential.Plugin, usedCredential.AccountID); account != nil {
+			return refreshUpstreamAccountLine(account, usedCredential)
+		}
+	}
 	var current, storedKey, channelName string
 	multiKey, autoBan := false, false
 	needsLogin := false
@@ -276,12 +283,121 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 	return current, nil
 }
 
+// refreshUpstreamAccountLine rotates one account's tokens under the account's
+// own lock. A credential another node already replaced is returned as it is.
+func refreshUpstreamAccountLine(account *model.UpstreamAccount, used *jsplugin.Credential) (string, error) {
+	if account.NeedsLogin {
+		return "", ErrPluginCredentialNeedsLogin
+	}
+	plugin, ok := jsplugin.DefaultRegistry.Get(account.Plugin)
+	if !ok || !plugin.HasProviderHook("refresh") {
+		return "", fmt.Errorf("plugin %s does not export refresh", account.Plugin)
+	}
+	lockCtx, cancelLock := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
+	defer cancelLock()
+	current := account.Credential
+	needsLogin := false
+	err := model.WithPluginCredentialRefreshLock(lockCtx, model.UpstreamAccountRefreshLockID(account.Plugin, account.AccountId), func() error {
+		stored := model.CachedUpstreamAccount(account.Id)
+		if stored == nil {
+			return ErrPluginCredentialRemoved
+		}
+		if stored.Credential != account.Credential {
+			current = stored.Credential
+			return nil
+		}
+		storedCredential, ok := jsplugin.ParseCredential(stored.Credential)
+		if !ok {
+			return ErrPluginCredentialRemoved
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
+		defer cancel()
+		ctx = PluginCredentialHookContext(ctx, plugin, stored.BaseUrl, stored.Proxy)
+		result, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{
+			BaseURL:    stored.BaseUrl,
+			Credential: storedCredential.Data,
+			Config:     plugin.ChannelConfigFor(json.RawMessage(stored.PluginConfig)),
+		})
+		if err != nil {
+			return err
+		}
+		next := *storedCredential
+		if result.Relogin {
+			next.NeedsLogin = true
+			line, err := next.Line()
+			if err != nil {
+				return err
+			}
+			current, needsLogin = line, true
+			updates := map[string]any{"credential": line, "needs_login": true}
+			if stored.Status == common.ChannelStatusEnabled {
+				updates["status"] = common.ChannelStatusAutoDisabled
+				updates["disabled_reason"] = model.ChannelStatusReasonPluginNeedsLogin
+				updates["disabled_time"] = common.GetTimestamp()
+			}
+			return model.UpdateUpstreamAccountFields(stored.Id, updates)
+		}
+		if result.AccountID != "" && stored.AccountId != "" && result.AccountID != stored.AccountId {
+			return fmt.Errorf("plugin %s refresh returned another account", plugin.Meta.Key)
+		}
+		next = refreshedPluginCredential(*storedCredential, result)
+		line, err := next.Line()
+		if err != nil {
+			return err
+		}
+		current = line
+		updates := map[string]any{"credential": line, "expires_at": next.ExpiresAt, "needs_login": false}
+		if stored.Status == common.ChannelStatusAutoDisabled && stored.DisabledReason == model.ChannelStatusReasonPluginNeedsLogin {
+			updates["status"] = common.ChannelStatusEnabled
+			updates["disabled_reason"] = ""
+			updates["disabled_time"] = int64(0)
+		}
+		return model.UpdateUpstreamAccountFields(stored.Id, updates)
+	})
+	if err != nil {
+		return "", err
+	}
+	if needsLogin {
+		return "", ErrPluginCredentialNeedsLogin
+	}
+	return current, nil
+}
+
+// RevokeUpstreamAccountCredential asks the plugin to end the grant of an
+// account that is being deleted. A failure only logs: the row is already gone.
+func RevokeUpstreamAccountCredential(pluginKey, baseURL, proxy, pluginConfig string, credential *jsplugin.Credential) {
+	plugin, ok := jsplugin.DefaultRegistry.Get(pluginKey)
+	if !ok || !plugin.HasProviderHook("revoke") {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
+	defer cancel()
+	ctx = PluginCredentialHookContext(ctx, plugin, baseURL, proxy)
+	if err := plugin.CallRevoke(ctx, jsplugin.CredentialContext{BaseURL: baseURL, Credential: credential.Data, Config: json.RawMessage(pluginConfig)}); err != nil {
+		common.SysLog(common.LogText("upstream account revoke failed: plugin=%s error=%v", pluginKey, err))
+	}
+}
+
 // DisablePluginCredentialForLogin disables the key holding line, a
 // credential only a new login restores, for the reason a successful login
 // clears, so requests stop picking it. Unlike a request error it is certain,
 // so the automatic disabling setting does not apply: only the channel's own
 // switch, autoBan, keeps such a key in use.
 func DisablePluginCredentialForLogin(channelID int, channelName string, multiKey, autoBan bool, line string) {
+	// A managed account records the need for a login itself; the channel has no
+	// key line to disable.
+	if credential, ok := jsplugin.ParseCredential(line); ok && model.IsManagedUpstreamPlugin(credential.Plugin) {
+		if account := model.CachedUpstreamAccountByKey(credential.Plugin, credential.AccountID); account != nil {
+			updates := map[string]any{"needs_login": true}
+			if account.Status == common.ChannelStatusEnabled {
+				updates["status"] = common.ChannelStatusAutoDisabled
+				updates["disabled_reason"] = model.ChannelStatusReasonPluginNeedsLogin
+				updates["disabled_time"] = common.GetTimestamp()
+			}
+			_ = model.UpdateUpstreamAccountFields(account.Id, updates)
+		}
+		return
+	}
 	DisableChannel(types.ChannelError{
 		ChannelId:   channelID,
 		ChannelType: constant.ChannelTypeTaskPlugin,
@@ -431,6 +547,12 @@ func pluginCredentialKeyLines(channel *model.Channel) []string {
 		return []string{channel.Key}
 	}
 	return strings.Split(strings.Trim(channel.Key, "\n"), "\n")
+}
+
+// PluginCredentialLines returns the key lines of a type-61 channel: one per
+// credential, in the order requests poll them.
+func PluginCredentialLines(channel *model.Channel) []string {
+	return pluginCredentialKeyLines(channel)
 }
 
 // locatePluginCredentialLine finds the stored line of a used credential: at
@@ -606,6 +728,18 @@ func PluginModelListKey(ctx context.Context, channel *model.Channel, plugin *jsp
 // PluginManagementKey selects the first usable key without refreshing it.
 // Keep its slot so a newly rotated credential can be checked against storage.
 func PluginManagementKey(channel *model.Channel, plugin *jsplugin.LoadedPlugin) (string, int, error) {
+	// A managed provider plugin channel owns no key line: its credential is
+	// the one bound account's.
+	if model.IsManagedUpstreamPlugin(plugin.Meta.Key) {
+		accounts := model.CachedChannelUpstreamAccounts(channel.Id)
+		for _, account := range accounts {
+			if account == nil || account.NeedsLogin || account.Status != common.ChannelStatusEnabled {
+				continue
+			}
+			return account.Credential, account.Id, nil
+		}
+		return "", 0, errors.New("channel has no enabled upstream account")
+	}
 	lines := pluginCredentialKeyLines(channel)
 	for index, line := range lines {
 		if status, ok := channel.ChannelInfo.MultiKeyStatusList[index]; ok && status != common.ChannelStatusEnabled {
@@ -714,6 +848,9 @@ func DropPluginCredentials(channel *model.Channel) {
 // RevokeDeletedChannelCredentials revokes the plugin credentials of deleted
 // task plugin channels, in the background.
 func RevokeDeletedChannelCredentials(channels []*model.Channel) {
+	for _, channel := range channels {
+		model.DeleteChannelUpstreamAccountBindings(channel.Id)
+	}
 	for _, channel := range channels {
 		if channel == nil || channel.Type != constant.ChannelTypeTaskPlugin {
 			continue

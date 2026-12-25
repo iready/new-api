@@ -2987,7 +2987,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "Các Dự Án Liên Quan",
     "footer.defaultCopyright": "Bản quyền được bảo lưu.",
-    "footer.new\u0061pi.projectAttributionSuffix": "Bản quyền được bảo lưu. Được thiết kế và phát triển bởi các cộng tác viên dự án.",
+    "footer.newapi.projectAttributionSuffix": "Bản quyền được bảo lưu. Được thiết kế và phát triển bởi các cộng tác viên dự án.",
     "For a stronger password": "Để mật khẩu mạnh hơn",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "Với kênh tùy chỉnh nâng cao, thiết lập này chỉ áp dụng cho các route /v1/responses không chuyển đổi giao thức.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Đối với các kênh được thêm sau ngày 10 tháng 5 năm 2025, không cần loại bỏ \".\" khỏi tên mô hình trong quá trình triển khai",
@@ -7833,6 +7833,22 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Usage Report": "Báo cáo sử dụng",
+    "API Key Usage Report": "Báo cáo sử dụng API Key",
+    "Token consumption and converted cost per API key.": "Lượng token tiêu thụ và chi phí quy đổi theo từng API key.",
+    "Model Usage Report": "Báo cáo sử dụng mô hình",
+    "Request count, token breakdown, cache hit rate, and cost by model.": "Số yêu cầu, chi tiết token, tỷ lệ cache hit và chi phí theo mô hình.",
+    "Channel Usage Report": "Báo cáo sử dụng kênh",
+    "Token usage, cache hit rate, and cost across upstream channels.": "Lượng token, tỷ lệ cache hit và chi phí theo kênh upstream.",
+    "Cache Hit Rate": "Tỷ lệ cache hit",
+    "Failed to load usage report": "Không thể tải báo cáo sử dụng",
+    "Cache Tokens": "Token cache",
+    "Metric summary": "Tổng số",
+    "Converted cost": "Chi phí quy đổi",
+    "Prompt tokens total": "Token đầu vào",
+    "Completion tokens total": "Token đầu ra",
+    "Cache read tokens": "Đọc từ cache",
+    "Cache hit ratio": "Tỷ lệ trúng"
   }
 }

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>计费测试</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #09090b; color: #fafafa; font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; border-bottom: 1px solid #27272a; background: rgba(24,24,27,.85); backdrop-filter: blur(8px); }
+  header b { font-weight: 600; }
+  header span { color: #a1a1aa; font-size: 12px; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 24px; font-weight: 600; margin: 0; }
+  .sub { color: #a1a1aa; margin: 6px 0 0; }
+  .card { border: 1px solid #27272a; background: #09090b; border-radius: 12px; margin-top: 20px; }
+  .card h2 { margin: 0; font-size: 16px; }
+  .head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 16px 16px 0; }
+  .desc { color: #a1a1aa; font-size: 13px; margin-top: 4px; }
+  .body { padding: 16px; }
+  .grid { display: grid; grid-template-columns: 1fr 160px 1fr; gap: 12px; }
+  label { display: block; font-size: 13px; margin-bottom: 4px; }
+  input[type=text] { width: 100%; height: 36px; border-radius: 8px; border: 1px solid #3f3f46; background: #09090b; color: #fafafa; padding: 0 10px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; }
+  li input { margin-top: 4px; }
+  .name { font-weight: 600; }
+  .expect { color: #a1a1aa; font-weight: 400; }
+  .detail { color: #a1a1aa; font-size: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid #3f3f46; background: transparent; color: #fafafa; cursor: pointer; }
+  button.primary { background: #fafafa; color: #09090b; border-color: #fafafa; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .pass { color: #22c55e; }
+  .fail { color: #ef4444; }
+  pre, textarea { width: 100%; min-height: 160px; border-radius: 8px; border: 1px solid #3f3f46; background: #09090b; color: #e4e4e7; padding: 10px; font: 12px/1.45 ui-monospace, monospace; }
+  .toast { position: fixed; right: 16px; bottom: 16px; background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; padding: 8px 12px; display: none; }
+</style>
+</head>
+<body>
+<header>
+  <b>计费测试</b>
+  <span>qc 常驻 kj-testbed · http://127.0.0.1:3011</span>
+</header>
+<main>
+  <h1>计费测试</h1>
+  <p class="sub">每条用例单独开一块临时库，不接上游，也不写 3001 上的 new-api。</p>
+
+  <section class="card">
+    <div class="head">
+      <div>
+        <h2>公共参数</h2>
+        <div class="desc">内置套件不读这些值。手工补用例才打到本进程的 kj-testbed.db。</div>
+      </div>
+    </div>
+    <div class="body grid">
+      <div>
+        <label>账本</label>
+        <input id="ledger" type="text" value="临时库（每条独立）" readonly>
+      </div>
+      <div>
+        <label>进程</label>
+        <input id="proc" type="text" value="kj-testbed" readonly>
+      </div>
+      <div>
+        <label>手工库</label>
+        <input id="manual" type="text" value="kj-testbed.db" readonly>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <div>
+        <h2>计费场景套件</h2>
+        <div class="desc">勾选后跑。失败原因写在结果里，可整段复制。</div>
+      </div>
+      <div class="row">
+        <button type="button" id="all">全选</button>
+        <button type="button" id="none">全不选</button>
+        <button type="button" id="reload">刷新目录</button>
+      </div>
+    </div>
+    <div class="body">
+      <ul id="list"></ul>
+      <button class="primary" type="button" id="run">跑选中场景</button>
+    </div>
+  </section>
+
+  <section class="card" id="resultCard" hidden>
+    <div class="head">
+      <div>
+        <h2 id="resultTitle">套件</h2>
+        <div class="desc" id="resultDesc"></div>
+      </div>
+      <button type="button" id="copy">复制套件报告</button>
+    </div>
+    <div class="body">
+      <ul id="resultList"></ul>
+      <textarea id="report" readonly></textarea>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const listEl = document.getElementById('list')
+const toastEl = document.getElementById('toast')
+let catalog = []
+let picked = {}
+let running = false
+let reportText = ''
+
+function toast(msg) {
+  toastEl.textContent = msg
+  toastEl.style.display = 'block'
+  clearTimeout(toastEl._t)
+  toastEl._t = setTimeout(() => { toastEl.style.display = 'none' }, 2200)
+}
+
+function render() {
+  listEl.innerHTML = ''
+  for (const c of catalog) {
+    const li = document.createElement('li')
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.checked = !!picked[c.id]
+    box.disabled = running
+    box.onchange = () => { picked[c.id] = box.checked }
+    const div = document.createElement('div')
+    div.innerHTML = '<div class="name"></div><div class="detail"></div>'
+    div.querySelector('.name').textContent = c.name + ' '
+    const exp = document.createElement('span')
+    exp.className = 'expect'
+    exp.textContent = 'expect=' + c.expect
+    div.querySelector('.name').appendChild(exp)
+    div.querySelector('.detail').textContent = c.id
+    li.append(box, div)
+    listEl.appendChild(li)
+  }
+  document.getElementById('run').disabled = running
+  document.getElementById('all').disabled = running
+  document.getElementById('none').disabled = running
+  document.getElementById('reload').disabled = running
+}
+
+async function loadCatalog() {
+  const res = await fetch('/api/catalog')
+  const data = await res.json()
+  catalog = data.cases || []
+  const next = {}
+  for (const c of catalog) next[c.id] = true
+  picked = next
+  render()
+}
+
+function setAll(on) {
+  const next = {}
+  for (const c of catalog) next[c.id] = on
+  picked = next
+  render()
+}
+
+async function runSelected() {
+  const ids = catalog.filter(c => picked[c.id]).map(c => c.id)
+  if (!ids.length) { toast('先勾选场景'); return }
+  running = true
+  render()
+  document.getElementById('run').textContent = '运行中...'
+  try {
+    const res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
+    const data = await res.json()
+    const lines = (data.cases || []).map(c => '[' + (c.pass ? 'PASS' : 'FAIL') + '] ' + c.id + ' ' + c.name + ' expect=' + c.expect + (c.detail ? ' — ' + c.detail : ''))
+    reportText = '套件 ' + data.result + ' ' + data.pass + '/' + data.total + '\n' + lines.join('\n')
+    const card = document.getElementById('resultCard')
+    card.hidden = false
+    const title = document.getElementById('resultTitle')
+    title.textContent = '套件 ' + data.result
+    title.className = data.result === 'PASS' ? 'pass' : 'fail'
+    document.getElementById('resultDesc').textContent = data.pass + '/' + data.total
+    const ul = document.getElementById('resultList')
+    ul.innerHTML = ''
+    for (const c of data.cases || []) {
+      const li = document.createElement('li')
+      li.innerHTML = '<div></div>'
+      const row = li.firstChild
+      const mark = document.createElement('span')
+      mark.className = c.pass ? 'pass' : 'fail'
+      mark.textContent = '[' + (c.pass ? 'PASS' : 'FAIL') + '] '
+      row.appendChild(mark)
+      row.appendChild(document.createTextNode(c.id + ' ' + c.name + ' expect=' + c.expect + (c.detail ? ' — ' + c.detail : '')))
+      ul.appendChild(li)
+    }
+    document.getElementById('report').value = reportText
+    toast(data.result === 'PASS' ? '套件 PASS' : '套件 FAIL')
+  } catch (e) {
+    toast(e.message || '运行失败')
+  } finally {
+    running = false
+    document.getElementById('run').textContent = '跑选中场景'
+    render()
+  }
+}
+
+document.getElementById('all').onclick = () => setAll(true)
+document.getElementById('none').onclick = () => setAll(false)
+document.getElementById('reload').onclick = () => loadCatalog().catch(e => toast(e.message))
+document.getElementById('run').onclick = () => runSelected()
+document.getElementById('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(reportText); toast('报告已复制') }
+  catch { toast('复制失败，请手动全选文本框') }
+}
+loadCatalog().catch(e => toast(e.message || '加载场景失败'))
+</script>
+</body>
+</html>

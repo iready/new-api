@@ -63,6 +63,11 @@ type loginFixture struct {
 func newLoginFixture(t *testing.T, key, mode string) loginFixture {
 	t.Helper()
 	useProviderPluginDatabase(t)
+	// A redirect step sends the browser to a callback on this instance, so the
+	// tests pin the server origin production reads from system settings.
+	previousAddress := system_setting.ServerAddress
+	system_setting.ServerAddress = "https://gateway.example"
+	t.Cleanup(func() { system_setting.ServerAddress = previousAddress })
 	server := newFakeAuthServer(t)
 	plugin := registerProviderPlugin(t, key, mode)
 	channel := createProviderChannel(t, key, server.URL, "", false)
@@ -92,7 +97,7 @@ func TestPluginLoginRedirect(t *testing.T) {
 	assert.Equal(t, "S256", query.Get("code_challenge_method"))
 	assert.NotEmpty(t, query.Get("code_challenge"))
 	assert.NotEmpty(t, query.Get("nonce"))
-	assert.Equal(t, strings.TrimRight(system_setting.ServerAddress, "/")+"/oauth/plugin/login-redirect/callback", query.Get("redirect_uri"))
+	assert.Equal(t, strings.TrimRight(system_setting.ServerAddress, "/")+"/authorize", query.Get("redirect_uri"))
 
 	done, err := CompletePluginLoginCallback(context.Background(), loginAdmin, "login-redirect", callbackParams(visitAuthorize(t, started.Step.URL)))
 
@@ -107,6 +112,16 @@ func TestPluginLoginRedirect(t *testing.T) {
 	assert.Equal(t, "Bearer access-1", stored.Headers["Authorization"])
 	assert.JSONEq(t, `{"access":"access-1","refresh":"refresh-1"}`, string(stored.Data))
 	assert.Equal(t, common.ChannelStatusEnabled, storedChannel(t, f.channel.Id).Status)
+}
+
+func TestPluginLoginRedirectNeedsAServerAddress(t *testing.T) {
+	f := newLoginFixture(t, "login-no-address", "redirect")
+	system_setting.ServerAddress = ""
+
+	_, err := StartPluginLogin(context.Background(), loginAdmin, f.channel.Id, nil, false)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Server address is not configured")
 }
 
 func TestPluginLoginPaste(t *testing.T) {

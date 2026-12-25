@@ -60,10 +60,10 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
 }
 
 export async function requestPaymentAmount(
-  topupAmount: number,
+  topupAmount: string,
   paymentType: string,
   calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
-): Promise<number> {
+): Promise<string> {
   let calculator = calculators.regular
   if (isStripePayment(paymentType)) {
     calculator = calculators.stripe
@@ -75,20 +75,20 @@ export async function requestPaymentAmount(
 
   const response = await calculator({ amount: topupAmount })
   if (!isApiSuccess(response) || !response.data) {
-    return 0
+    return '0'
   }
 
-  return Number.parseFloat(response.data)
+  return String(response.data)
 }
 
 export function usePayment() {
-  const [amount, setAmount] = useState<number>(0)
+  const [amount, setAmount] = useState('0')
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
 
   // Calculate payment amount
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: string, paymentType: string) => {
       try {
         setCalculating(true)
         const calculatedAmount = await requestPaymentAmount(
@@ -98,8 +98,8 @@ export function usePayment() {
         setAmount(calculatedAmount)
         return calculatedAmount
       } catch {
-        setAmount(0)
-        return 0
+        setAmount('0')
+        return '0'
       } finally {
         setCalculating(false)
       }
@@ -109,20 +109,18 @@ export function usePayment() {
 
   // Process payment
   const processPayment = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (topupAmount: string, paymentType: string) => {
       try {
         setProcessing(true)
 
         const isStripe = isStripePayment(paymentType)
-        const amount = Math.floor(topupAmount)
-
         const response = isStripe
           ? await requestStripePayment({
-              amount,
+              amount: topupAmount,
               payment_method: 'stripe',
             })
           : await requestPayment({
-              amount,
+              amount: topupAmount,
               payment_method: paymentType,
             })
 

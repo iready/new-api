@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   Ticket,
   User,
+  UserCog,
   Users,
   Wallet,
   Workflow,
@@ -139,6 +140,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           {
+            title: t('Upstream accounts'),
+            url: '/upstream-accounts',
+            icon: UserCog,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
             title: t('Models'),
             url: '/models/metadata',
             icon: Box,
@@ -157,6 +164,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Subscriptions'),
             url: '/subscriptions',
             icon: CreditCard,
+          },
+          {
+            title: t('Finance management'),
+            url: '/finance',
+            icon: ClipboardList,
+            requiredRole: ROLE.ADMIN,
           },
           {
             title: t('System Info'),

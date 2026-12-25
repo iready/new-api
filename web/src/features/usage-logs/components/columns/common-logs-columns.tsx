@@ -427,6 +427,11 @@ export function useCommonLogsColumns(
               other?.admin_info?.is_multi_key === true &&
               typeof multiKeyIndex === 'number' &&
               Number.isFinite(multiKeyIndex)
+            const upstreamAccountLabel =
+              typeof other?.admin_info?.upstream_account_label === 'string'
+                ? other.admin_info.upstream_account_label.trim()
+                : ''
+            const upstreamAccountId = other?.admin_info?.upstream_account_id
 
             return (
               <TooltipProvider>
@@ -512,6 +517,9 @@ export function useCommonLogsColumns(
                     {log.channel_name && (
                       <span className='text-muted-foreground/70 truncate [font-family:var(--font-body)] !text-xs'>
                         {channelName}
+                        {upstreamAccountLabel && sensitiveVisible
+                          ? ` · ${upstreamAccountLabel}`
+                          : ''}
                       </span>
                     )}
                   </TooltipTrigger>
@@ -520,6 +528,14 @@ export function useCommonLogsColumns(
                       <p>
                         {sensitiveVisible ? channelDisplay : channelIdDisplay}
                       </p>
+                      {upstreamAccountLabel && (
+                        <p className='text-muted-foreground text-xs'>
+                          {t('Upstream account')}:{' '}
+                          {sensitiveVisible
+                            ? `${upstreamAccountLabel}${upstreamAccountId ? ` (#${upstreamAccountId})` : ''}`
+                            : '••••'}
+                        </p>
+                      )}
                       {channelChain && (
                         <p className='text-muted-foreground text-xs'>
                           {t('Chain')}: {channelChain}

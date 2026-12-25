@@ -905,11 +905,52 @@ export function useChannelsColumns(
                 </TooltipProvider>
               )}
               {type === CHANNEL_TYPE_TASK_PLUGIN ? (
-                <TaskPluginChannelBadge
-                  pluginKey={
-                    parseChannelSettings(channel.setting)?.task_plugin_key
+                (() => {
+                  const settings = parseChannelSettings(channel.setting)
+                  const pluginKey = settings?.task_plugin_key
+                  let realm: string | undefined
+                  if (
+                    pluginKey === 'workbuddy' ||
+                    pluginKey === 'trae' ||
+                    pluginKey === 'qoder'
+                  ) {
+                    const pluginConfig = settings?.plugin_config as
+                      | Record<string, unknown>
+                      | undefined
+                    const rawRealm = String(pluginConfig?.realm || '')
+                      .trim()
+                      .toLowerCase()
+                    const base = String(channel.base_url || '').toLowerCase()
+                    if (
+                      rawRealm === 'intl' ||
+                      rawRealm === 'global' ||
+                      rawRealm === 'us' ||
+                      rawRealm === 'sg'
+                    ) {
+                      realm = 'intl'
+                    } else if (rawRealm === 'cn') {
+                      realm = 'cn'
+                    } else if (
+                      base.includes('workbuddy.ai') ||
+                      base.includes('codebuddy.ai') ||
+                      base.includes('trae.ai') ||
+                      base.includes('traeapi.us') ||
+                      base.includes('qoder.sh') ||
+                      (base.includes('qoder.com') &&
+                        !base.includes('qoder.com.cn'))
+                    ) {
+                      realm = 'intl'
+                    } else {
+                      realm = 'cn'
+                    }
                   }
-                />
+                  return (
+                    <TaskPluginChannelBadge
+                      pluginKey={pluginKey}
+                      realm={realm}
+                    />
+                  )
+                })()
               ) : (
                 <TooltipProvider delay={300}>
                   <Tooltip>

@@ -39,6 +39,9 @@ const (
 	ContextKeyChannelIsMultiKey        ContextKey = "channel_is_multi_key"
 	ContextKeyChannelMultiKeyIndex     ContextKey = "channel_multi_key_index"
 	ContextKeyChannelKey               ContextKey = "channel_key"
+	ContextKeyUpstreamAccountId        ContextKey = "upstream_account_id"
+	ContextKeyUpstreamAccountLabel     ContextKey = "upstream_account_label"
+	ContextKeyTriedUpstreamAccountIds  ContextKey = "tried_upstream_account_ids"
 	// ContextKeyProviderPlugin holds the jsplugin.PinnedPlugin whose relay
 	// routes serve this request on a task plugin channel.
 	ContextKeyProviderPlugin ContextKey = "provider_plugin"
@@ -47,6 +50,11 @@ const (
 	// request, which differs from the base URL for absolute Advanced Custom routes
 	// and for adaptors that build official endpoints themselves.
 	ContextKeyUpstreamRequestOrigin ContextKey = "upstream_request_origin"
+
+	// ContextKeyUpstreamRetryAfter is the Retry-After the last upstream answer
+	// carried, in seconds, for a failed attempt. A provider plugin channel reads
+	// it to park the credential that was throttled.
+	ContextKeyUpstreamRetryAfter ContextKey = "upstream_retry_after"
 
 	ContextKeyAutoGroup           ContextKey = "auto_group"
 	ContextKeyAutoGroupIndex      ContextKey = "auto_group_index"

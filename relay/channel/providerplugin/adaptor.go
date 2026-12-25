@@ -54,6 +54,7 @@ type Adaptor struct {
 	headerEffects []requestpatch.Effect
 	contentType   string
 	bodySHA256    string
+	rawBody       string
 	// config is the channel's plugin config as the hooks get it, and token
 	// the exchangeKey token of a static key line, nil without one.
 	config json.RawMessage
@@ -145,7 +146,7 @@ func (a *Adaptor) sign(ctx context.Context, info *relaycommon.RelayInfo, method 
 		empty := sha256.Sum256(nil)
 		bodySHA256 = hex.EncodeToString(empty[:])
 	}
-	signed, err := a.plugin.CallSignRequest(ctx, a.credentialContext(info), method, target.String(), headers, bodySHA256)
+	signed, err := a.plugin.CallSignRequest(ctx, a.credentialContext(info), method, target.String(), headers, bodySHA256, a.rawBody)
 	if err != nil {
 		return err
 	}

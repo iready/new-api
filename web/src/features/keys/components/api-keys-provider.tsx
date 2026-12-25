@@ -19,11 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import React, { useState, useCallback, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import useDialogState from '@/hooks/use-dialog'
-import { handleServerError } from '@/lib/handle-server-error'
+import { toast } from 'sonner'
 
-import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
-import { ERROR_MESSAGES } from '../constants'
+import useDialogState from '@/hooks/use-dialog'
+
 import type { ApiKey, ApiKeysDialogType } from '../types'
 
 type ApiKeysContextType = {
@@ -52,9 +51,8 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const [refreshTrigger, setRefreshTrigger] = useState(0)
   const [resolvedKey, setResolvedKey] = useState('')
 
-  const [resolvedKeys, setResolvedKeys] = useState<Record<number, string>>({})
-  const [loadingKeys, setLoadingKeys] = useState<Record<number, boolean>>({})
-  const pendingRequests = useRef<Record<number, Promise<string | null>>>({})
+  const [resolvedKeys] = useState<Record<number, string>>({})
+  const [loadingKeys] = useState<Record<number, boolean>>({})
 
   const [copiedKeyId, setCopiedKeyId] = useState<number | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -73,85 +71,29 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
     setRefreshTrigger((prev) => prev + 1)
   }, [])
 
+  const keyShownOnce = t(
+    'The full key is shown only when it is created. Create a new key if you no longer have it.'
+  )
+
   const resolveRealKey = useCallback(
     async (id: number): Promise<string | null> => {
       if (resolvedKeys[id]) return resolvedKeys[id]
-      if (id in pendingRequests.current) return pendingRequests.current[id]
-
-      const request = (async () => {
-        setLoadingKeys((prev) => ({ ...prev, [id]: true }))
-        try {
-          const res = await fetchTokenKey(id)
-          if (res.success && res.data?.key) {
-            const fullKey = `sk-${res.data.key}`
-            setResolvedKeys((prev) => ({ ...prev, [id]: fullKey }))
-            return fullKey
-          }
-          handleServerError(res, t(ERROR_MESSAGES.UNEXPECTED))
-          return null
-        } catch (error) {
-          handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
-          return null
-        } finally {
-          delete pendingRequests.current[id]
-          setLoadingKeys((prev) => {
-            const next = { ...prev }
-            delete next[id]
-            return next
-          })
-        }
-      })()
-
-      pendingRequests.current[id] = request
-      return request
+      toast.info(keyShownOnce)
+      return null
     },
-    [resolvedKeys, t]
+    [resolvedKeys, keyShownOnce]
   )
 
   const resolveRealKeysBatch = useCallback(
     async (ids: number[]): Promise<Record<number, string>> => {
-      const uncachedIds = ids.filter((id) => !resolvedKeys[id])
-      if (uncachedIds.length === 0) {
-        const result: Record<number, string> = {}
-        for (const id of ids) result[id] = resolvedKeys[id]
-        return result
+      const result: Record<number, string> = {}
+      for (const id of ids) {
+        if (resolvedKeys[id]) result[id] = resolvedKeys[id]
       }
-
-      for (const id of uncachedIds) {
-        setLoadingKeys((prev) => ({ ...prev, [id]: true }))
-      }
-
-      try {
-        const res = await fetchTokenKeysBatch(uncachedIds)
-        if (res.success && res.data?.keys) {
-          const newKeys: Record<number, string> = {}
-          for (const [idStr, key] of Object.entries(res.data.keys)) {
-            newKeys[Number(idStr)] = `sk-${key}`
-          }
-          setResolvedKeys((prev) => ({ ...prev, ...newKeys }))
-
-          const result: Record<number, string> = { ...newKeys }
-          for (const id of ids) {
-            if (resolvedKeys[id]) result[id] = resolvedKeys[id]
-          }
-          return result
-        }
-        handleServerError(res, t(ERROR_MESSAGES.UNEXPECTED))
-        return {}
-      } catch (error) {
-        handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
-        return {}
-      } finally {
-        for (const id of uncachedIds) {
-          setLoadingKeys((prev) => {
-            const next = { ...prev }
-            delete next[id]
-            return next
-          })
-        }
-      }
+      if (Object.keys(result).length < ids.length) toast.info(keyShownOnce)
+      return result
     },
-    [resolvedKeys, t]
+    [resolvedKeys, keyShownOnce]
   )
 
   return (

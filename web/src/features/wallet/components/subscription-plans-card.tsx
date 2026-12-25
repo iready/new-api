@@ -54,8 +54,11 @@ import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/
 import { formatDuration, formatResetPeriod } from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
+  SubscriptionWindows,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
+import { useStatus } from '@/hooks/use-status'
+import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -92,6 +95,38 @@ function getBillingPreferenceLabel(
     default:
       return preference
   }
+}
+
+function SubscriptionWindowLines({
+  windows,
+  t,
+}: {
+  windows: SubscriptionWindows
+  t: (key: string, options?: Record<string, unknown>) => string
+}) {
+  const rows = [
+    ['5h tokens', windows.rolling_5h?.tokens],
+    ['5h requests', windows.rolling_5h?.requests],
+    ['Week tokens', windows.calendar_week?.tokens],
+    ['Week requests', windows.calendar_week?.requests],
+  ] as const
+  return (
+    <>
+      {rows.map(([label, metric]) => {
+        if (!metric || metric.limit <= 0) return null
+        return (
+          <div key={label} className='text-muted-foreground mt-1'>
+            {t(label)}: {metric.used}/{metric.limit}
+            {metric.reset_at > 0
+              ? ` · ${t('resets at {{time}}', {
+                  time: new Date(metric.reset_at * 1000).toLocaleString(),
+                })}`
+              : ''}
+          </div>
+        )
+      })}
+    </>
+  )
 }
 
 export function SubscriptionPlansCard({
@@ -192,6 +227,13 @@ export function SubscriptionPlansCard({
 
   const hasActive = activeSubscriptions.length > 0
   const hasAny = allSubscriptions.length > 0
+  const { status } = useStatus()
+  const activeLimit =
+    typeof status?.subscription_active_limit === 'number'
+      ? status.subscription_active_limit
+      : 1
+  const blockedByActive =
+    activeLimit > 0 && activeSubscriptions.length >= activeLimit
   const isAvailable = loading || plans.length > 0 || hasAny
   const disablePref = !hasActive
   const isSubPref =
@@ -508,6 +550,12 @@ export function SubscriptionPlansCard({
                       {totalAmount > 0 && isActive && (
                         <Progress value={usagePercent} className='mt-2 h-1.5' />
                       )}
+                      {isActive && sub.windows && (
+                        <SubscriptionWindowLines
+                          windows={sub.windows}
+                          t={t}
+                        />
+                      )}
                     </div>
                   )
                 })}
@@ -529,7 +577,7 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = Number(plan.price_amount || 0).toFixed(2)
+              const price = formatCurrencyFromUSD(Number(plan.price_amount || 0))
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
@@ -581,7 +629,7 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        ${price}
+                        {price}
                       </span>
                     </div>
 
@@ -608,6 +656,17 @@ export function SubscriptionPlansCard({
                         </TooltipTrigger>
                         <TooltipContent>
                           {t('Purchase limit reached')} ({count}/{limit})
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : blockedByActive ? (
+                      <Tooltip>
+                        <TooltipTrigger render={<div />}>
+                          <Button variant='outline' className='w-full' disabled>
+                            {t('Subscribe Now')}
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {t('Active subscription limit reached')}
                         </TooltipContent>
                       </Tooltip>
                     ) : (

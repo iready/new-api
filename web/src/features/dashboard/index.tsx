@@ -115,6 +115,12 @@ const LazyFlowCharts = lazy(() =>
   }))
 )
 
+const LazyUsageReportCharts = lazy(() =>
+  import('./components/report/usage-report-charts').then((m) => ({
+    default: m.UsageReportCharts,
+  }))
+)
+
 function LogStatCardsFallback() {
   return (
     <div className='overflow-hidden rounded-lg border'>
@@ -187,6 +193,9 @@ const SECTION_META: Record<DashboardSectionId, { titleKey: string }> = {
   },
   models: {
     titleKey: 'Model Call Analytics',
+  },
+  report: {
+    titleKey: 'Usage Report',
   },
   flow: {
     titleKey: 'Flow',
@@ -269,7 +278,7 @@ export function Dashboard() {
   const showSectionTabs =
     activeSection !== 'overview' && visibleSections.length > 1
   const modelActions =
-    activeSection === 'models' ? (
+    activeSection === 'models' || activeSection === 'report' ? (
       <>
         <ModelsChartPreferences
           preferences={chartPreferences}
@@ -413,6 +422,13 @@ export function Dashboard() {
                   filters={modelFilters}
                   sensitiveVisible={flowSensitiveVisible}
                 />
+              </Suspense>
+            </FadeIn>
+          )}
+          {activeSection === 'report' && (
+            <FadeIn>
+              <Suspense fallback={<ModelChartsFallback />}>
+                <LazyUsageReportCharts filters={modelFilters} />
               </Suspense>
             </FadeIn>
           )}

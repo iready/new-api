@@ -15,6 +15,9 @@ import (
 
 var expectedKeys = []string{"alibaba", "doubao", "google", "hailuo", "jimeng", "kling", "sora", "sunoapi", "vertex-ai", "vidu", "xai"}
 
+// The built-in provider plugins (relay routes with plugin credentials).
+var providerPluginKeys = []string{"qoder", "trae", "workbuddy"}
+
 // The built-in request processing plugins and the stage hooks each exports.
 var requestPluginHooks = map[string][]string{
 	"auto-reasoning":     {"request"},
@@ -163,7 +166,7 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 	}
 	// Every other directory holds a request processing plugin, which has no
 	// task part.
-	allKeys := slices.Concat(expectedKeys, slices.Collect(maps.Keys(requestPluginHooks)))
+	allKeys := slices.Concat(expectedKeys, providerPluginKeys, slices.Collect(maps.Keys(requestPluginHooks)))
 	slices.Sort(allKeys)
 	assert.Equal(t, allKeys, actualKeys)
 
@@ -233,6 +236,28 @@ func TestBuiltInRequestPluginsExportTheirStageHooks(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "image/svg+xml", mediaType)
 			assert.NotEmpty(t, data)
+		})
+	}
+}
+
+func TestBuiltInProviderPluginsServeChatWithCredentials(t *testing.T) {
+	generation := jsplugin.DefaultRegistry.Generation()
+	require.NotNil(t, generation)
+
+	for _, key := range providerPluginKeys {
+		t.Run(key, func(t *testing.T) {
+			plugin, found := generation.Get(key)
+			require.True(t, found, "provider plugin was excluded from the active generation")
+			assert.True(t, plugin.Meta.HasProviderPart(), "meta.relay must declare a route")
+			assert.False(t, plugin.Meta.HasTaskPart())
+			assert.False(t, plugin.Engine.HasExport("buildSubmitRequest"))
+			assert.NotEmpty(t, plugin.Meta.NameI18n["zh"])
+			for _, hook := range []string{"login", "refresh", "convertRequest", "convertResponse", "convertStreamEvent"} {
+				assert.True(t, plugin.Engine.HasExport(hook), hook)
+			}
+			route, ok := plugin.Meta.RelayRoute("/v1/chat/completions", "any-model")
+			require.True(t, ok, "the chat completions route must serve every model")
+			assert.Equal(t, "plugin", route.Converter)
 		})
 	}
 }
@@ -500,5 +525,289 @@ func TestBuiltInPluginsAddressNewAPIUpstreamOnNativeRoutes(t *testing.T) {
 				assert.Equal(t, variant.wantSSEHeader, hasSSEHeader)
 			})
 		}
+	})
+
+	t.Run("qoder encodes requests, signs COSY headers, and parses models/balance/SSE", func(t *testing.T) {
+		plugin, found := generation.Get("qoder")
+		require.True(t, found)
+
+		// Verify custom Base64 encoding and model alias resolution.
+		converted, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn",
+			"path":    "/v1/chat/completions",
+			"config":  map[string]any{"realm": "cn"},
+		}, map[string]any{
+			"model":  "qoder/Qwen3.8-Max",
+			"stream": true,
+			"body": map[string]any{
+				"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			},
+		})
+		require.NoError(t, err)
+		convMap, ok := converted.(map[string]any)
+		require.True(t, ok)
+		headers, ok := convMap["headers"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "qmodel_38max", headers["x-model-key"])
+		encodedBody, ok := convMap["body"].(string)
+		require.True(t, ok)
+		assert.NotEmpty(t, encodedBody)
+		assert.NotContains(t, encodedBody, "{")
+
+		// Verify JSON credential import + signRequest produces COSY Bearer header.
+		loginStep, err := plugin.Engine.Call(t.Context(), "login", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn",
+			"config":  map[string]any{},
+			"login":   map[string]any{"state": "s", "nonce": "n", "codeVerifier": "v", "codeChallenge": "c", "codeChallengeMethod": "S256", "redirectUri": "http://localhost"},
+		}, map[string]any{
+			"fields": map[string]any{
+				"realm":      "cn",
+				"credential": `{"uid":"u123","accessToken":"dt-abc","refreshToken":"drt-xyz","nickname":"tester"}`,
+			},
+		})
+		require.NoError(t, err)
+		loginMap := loginStep.(map[string]any)
+		assert.Equal(t, "done", loginMap["type"])
+		assert.Equal(t, "u123", loginMap["accountId"])
+
+		signed, err := plugin.Engine.Call(t.Context(), "signRequest", map[string]any{
+			"baseUrl":    "https://gateway.qoder.com.cn",
+			"credential": loginMap["credential"],
+			"apiKey":     "",
+			"config":     map[string]any{},
+		}, map[string]any{
+			"method":     "POST",
+			"url":        convMap["url"],
+			"headers":    headers,
+			"bodySha256": "unused",
+			"body":       encodedBody,
+		})
+		require.NoError(t, err)
+		signedHeaders := signed.(map[string]any)["headers"].(map[string]any)
+		assert.True(t, strings.HasPrefix(signedHeaders["authorization"].(string), "Bearer COSY."))
+		assert.Equal(t, "u123", signedHeaders["cosy-user"])
+
+		// Verify /v1/models parsing prefers display_name.
+		modelsResp, err := plugin.Engine.Call(t.Context(), "convertResponse", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn",
+			"path":    "/v1/models",
+			"config":  map[string]any{},
+			"state":   nil,
+		}, map[string]any{
+			"status":  200,
+			"headers": map[string]any{},
+			"body":    `{"data":{"chat":[{"key":"qmodel_38max","display_name":"Qwen3.8-Max"},{"key":"gmodel"}]}}`,
+		})
+		require.NoError(t, err)
+		modelData := modelsResp.(map[string]any)["body"].(map[string]any)["data"].([]any)
+		require.Len(t, modelData, 2)
+		assert.Equal(t, "Qwen3.8-Max", modelData[0].(map[string]any)["id"])
+		assert.Equal(t, "gmodel", modelData[1].(map[string]any)["id"])
+
+		// Verify balance parsing.
+		balResp, err := plugin.Engine.Call(t.Context(), "parseBalance", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn", "credential": loginMap["credential"], "apiKey": "", "config": map[string]any{}, "state": nil,
+		}, map[string]any{
+			"status":  200,
+			"headers": map[string]any{},
+			"body":    `{"userQuota":{"used":120,"total":1000}}`,
+		})
+		require.NoError(t, err)
+		win := balResp.(map[string]any)["windows"].([]any)[0].(map[string]any)
+		assert.EqualValues(t, 120, win["used"])
+		assert.EqualValues(t, 1000, win["limit"])
+
+		// Verify INTL gateway multi-active fallback: api3 -> api2 -> api1.
+		intlConv, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn",
+			"path":    "/v1/chat/completions",
+			"config":  map[string]any{"realm": "intl"},
+		}, map[string]any{
+			"model":  "Sonus",
+			"stream": true,
+			"body": map[string]any{
+				"messages": []any{
+					map[string]any{"role": "system", "content": "You are Claude Code, Anthropic's official CLI for Claude. x-anthropic-billing-header: foo=bar; DeepSeek Harness"},
+					map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "ls", "arguments": "{}"}}}},
+					map[string]any{"role": "tool", "tool_call_id": "call_1", "name": "ls", "content": "a.go"},
+					map[string]any{"role": "user", "content": "next"},
+				},
+			},
+		})
+		require.NoError(t, err)
+		intlConvMap := intlConv.(map[string]any)
+		assert.True(t, strings.HasPrefix(intlConvMap["url"].(string), "https://api3.qoder.sh/"))
+		assert.Equal(t, "smodel", intlConvMap["headers"].(map[string]any)["x-model-key"])
+
+		retry2, err := plugin.Engine.Call(t.Context(), "convertResponse", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn",
+			"path":    "/v1/chat/completions",
+			"config":  map[string]any{"realm": "intl"},
+			"state":   intlConvMap["state"],
+		}, map[string]any{"status": 502, "headers": map[string]any{}, "body": "bad gateway"})
+		require.NoError(t, err)
+		retry2Map := retry2.(map[string]any)
+		assert.True(t, strings.HasPrefix(retry2Map["next"].(map[string]any)["url"].(string), "https://api2.qoder.sh/"))
+
+		retry1, err := plugin.Engine.Call(t.Context(), "convertResponse", map[string]any{
+			"baseUrl": "https://gateway.qoder.com.cn",
+			"path":    "/v1/chat/completions",
+			"config":  map[string]any{"realm": "intl"},
+			"state":   retry2Map["state"],
+		}, map[string]any{"status": 503, "headers": map[string]any{}, "body": "unavailable"})
+		require.NoError(t, err)
+		retry1Map := retry1.(map[string]any)
+		assert.True(t, strings.HasPrefix(retry1Map["next"].(map[string]any)["url"].(string), "https://api1.qoder.sh/"))
+
+		// Verify DSML leaked tool call restoration in convertStreamEvent.
+		dsmlDone, err := plugin.Engine.Call(t.Context(), "convertStreamEvent", map[string]any{
+			"state": map[string]any{
+				"clientStream": false,
+				"id":           "chatcmpl-test",
+				"created":      1,
+				"model":        "dmodel",
+				"content":      `<||DSML||calls><||DSML||invoke name="read_file"><||DSML||parameter name="path" string="true">README.md</||DSML||parameter></||DSML||invoke></||DSML||calls>`,
+				"calls":        map[string]any{},
+				"callOrder":    []any{},
+			},
+		}, map[string]any{"done": true})
+		require.NoError(t, err)
+		dsmlChoice := dsmlDone.(map[string]any)["body"].(map[string]any)["choices"].([]any)[0].(map[string]any)
+		assert.Equal(t, "tool_calls", dsmlChoice["finish_reason"])
+		dsmlCalls := dsmlChoice["message"].(map[string]any)["tool_calls"].([]any)
+		require.Len(t, dsmlCalls, 1)
+		assert.Equal(t, "read_file", dsmlCalls[0].(map[string]any)["function"].(map[string]any)["name"])
+
+		// Verify full model alias coverage.
+		for rawModel, wantKey := range map[string]string{
+			"Qwen3.8-Flash":     "qfmodel",
+			"GLM-5.2":           "gm51model",
+			"Kimi-K2.8-Preview": "kmodel",
+			"MiniMax-M3":        "mmodel",
+			"Cantus":            "cmodel",
+		} {
+			res, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+				"baseUrl": "https://gateway.qoder.com.cn",
+				"path":    "/v1/chat/completions",
+				"config":  map[string]any{"realm": "intl"},
+			}, map[string]any{
+				"model": rawModel, "stream": true,
+				"body": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, wantKey, res.(map[string]any)["headers"].(map[string]any)["x-model-key"], rawModel)
+		}
+	})
+
+	t.Run("trae routes solo_agent_remote, CN IDE legacy, INTL, and rejects enterprise", func(t *testing.T) {
+		plugin, found := generation.Get("trae")
+		require.True(t, found)
+
+		// SOLO agent-only model -> solo_agent_remote.
+		soloAgent, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+			"baseUrl": "https://trae-api-cn.mchost.guru", "path": "/v1/chat/completions", "config": map[string]any{"realm": "cn"},
+		}, map[string]any{
+			"model": "Doubao-Seed-Code", "stream": true,
+			"body": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "solo_agent_remote", soloAgent.(map[string]any)["body"].(map[string]any)["function"])
+
+		// CN IDE legacy model -> /api/ide/v1/llm_raw_chat with model_name.
+		ideLegacy, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+			"baseUrl": "https://trae-api-cn.mchost.guru", "path": "/v1/chat/completions", "config": map[string]any{"realm": "cn"},
+		}, map[string]any{
+			"model": "deepseek-V3-0324", "stream": true,
+			"body": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "/api/ide/v1/llm_raw_chat", ideLegacy.(map[string]any)["path"])
+		assert.Equal(t, "deepseek-V3-0324", ideLegacy.(map[string]any)["body"].(map[string]any)["model_name"])
+
+		// INTL routing -> core-normal.trae.ai.
+		intlReq, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+			"baseUrl": "https://trae-api-cn.mchost.guru", "path": "/v1/chat/completions", "config": map[string]any{"realm": "intl"},
+		}, map[string]any{
+			"model": "claude-sonnet-4", "stream": true,
+			"body": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://core-normal.trae.ai/api/agent/v3/llm_utils_chat", intlReq.(map[string]any)["url"])
+		assert.Equal(t, "chat_v3", intlReq.(map[string]any)["body"].(map[string]any)["function"])
+
+		// Enterprise account rejection.
+		_, err = plugin.Engine.Call(t.Context(), "login", map[string]any{
+			"baseUrl": "https://trae-api-cn.mchost.guru", "config": map[string]any{},
+			"login": map[string]any{"state": "s", "nonce": "n", "codeVerifier": "v", "codeChallenge": "c", "codeChallengeMethod": "S256", "redirectUri": "http://localhost"},
+		}, map[string]any{
+			"fields": map[string]any{"credential": `{"uid":"u1","token":"t1","scope":"saas"}`},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "enterprise")
+
+		// INTL /v1/models falls back to static catalog when upstream fails.
+		intlFallback, err := plugin.Engine.Call(t.Context(), "convertResponse", map[string]any{
+			"baseUrl": "https://trae-api-cn.mchost.guru",
+			"path":    "/v1/models",
+			"config":  map[string]any{"realm": "intl"},
+			"state":   map[string]any{"realm": "intl"},
+		}, map[string]any{"status": 403, "headers": map[string]any{}, "body": `{"error":"no schema found"}`})
+		require.NoError(t, err)
+		fallbackData := intlFallback.(map[string]any)["body"].(map[string]any)["data"].([]any)
+		assert.NotEmpty(t, fallbackData)
+		assert.Equal(t, "gemini-2.5-pro-latest", fallbackData[0].(map[string]any)["id"])
+	})
+
+	t.Run("workbuddy supports CN and INTL dual-region routing and balance", func(t *testing.T) {
+		plugin, found := generation.Get("workbuddy")
+		require.True(t, found)
+
+		// INTL chat request routes to www.workbuddy.ai.
+		intlChat, err := plugin.Engine.Call(t.Context(), "convertRequest", map[string]any{
+			"baseUrl": "https://copilot.tencent.com", "path": "/v1/chat/completions", "config": map[string]any{"realm": "intl"},
+		}, map[string]any{
+			"model": "claude-sonnet-4", "stream": true,
+			"body": map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hi"}}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://www.workbuddy.ai/v2/chat/completions", intlChat.(map[string]any)["url"])
+
+		// INTL model list request routes to www.workbuddy.ai.
+		intlModels, err := plugin.Engine.Call(t.Context(), "buildModelListRequest", map[string]any{
+			"baseUrl": "https://copilot.tencent.com", "config": map[string]any{"realm": "intl"},
+			"credential": map[string]any{"realm": "intl", "accessToken": "tok"}, "apiKey": "",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://www.workbuddy.ai/v3/config", intlModels.(map[string]any)["url"])
+
+		// INTL balance request & parseBalance.
+		intlBalReq, err := plugin.Engine.Call(t.Context(), "buildBalanceRequest", map[string]any{
+			"baseUrl": "https://copilot.tencent.com", "config": map[string]any{},
+			"credential": map[string]any{"realm": "intl", "uid": "u1", "accessToken": "tok"}, "apiKey": "",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "https://www.workbuddy.ai/v2/billing/meter/get-user-resource", intlBalReq.(map[string]any)["url"])
+
+		intlBal, err := plugin.Engine.Call(t.Context(), "parseBalance", map[string]any{
+			"baseUrl": "https://copilot.tencent.com", "config": map[string]any{},
+			"credential": map[string]any{"realm": "intl", "uid": "u1", "accessToken": "tok"}, "apiKey": "",
+			"state": map[string]any{"step": "intl_resource"},
+		}, map[string]any{
+			"status":  200,
+			"headers": map[string]any{},
+			"body":    `{"data":{"Response":{"Data":{"Accounts":[{"PackageName":"Free","CycleCapacitySize":100,"CycleCapacityRemain":80,"CycleCapacityUsed":20}]}}}}`,
+		})
+		require.NoError(t, err)
+		win := intlBal.(map[string]any)["windows"].([]any)[0].(map[string]any)
+		assert.EqualValues(t, 20, win["used"])
+		assert.EqualValues(t, 100, win["limit"])
+
+		// INTL scheduled skips CN check-in cleanly.
+		sched, err := plugin.Engine.Call(t.Context(), "scheduled", map[string]any{
+			"baseUrl": "https://copilot.tencent.com", "config": map[string]any{},
+			"credential": map[string]any{"realm": "intl", "uid": "u1", "accessToken": "tok"}, "apiKey": "",
+		})
+		require.NoError(t, err)
+		assert.EqualValues(t, 86400, sched.(map[string]any)["next"])
 	})
 }

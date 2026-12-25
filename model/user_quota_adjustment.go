@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/shopspring/decimal"
@@ -22,7 +23,7 @@ type UserQuotaAdjustment struct {
 	After    int
 }
 
-func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuotaAdjustment, error) {
+func AdjustUserQuota(userID, operatorRole int, mode string, value int, ledger *FinanceLedger) (*UserQuotaAdjustment, error) {
 	if userID <= 0 || (mode != "add" && mode != "subtract" && mode != "override") {
 		return nil, ErrInvalidUserQuotaAdjustment
 	}
@@ -68,7 +69,30 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 			}
 		}
 		adjustment = UserQuotaAdjustment{UserID: user.Id, Username: user.Username, Before: user.Quota, After: after}
-		return nil
+		if ledger == nil {
+			return nil
+		}
+		reason := strings.TrimSpace(ledger.Reason)
+		if reason == "" {
+			return ErrInvalidUserQuotaAdjustment
+		}
+		kind := "adjust"
+		switch mode {
+		case "add":
+			kind = "recharge"
+		case "subtract":
+			kind = "refund"
+		}
+		row := FinanceLedger{
+			UserId:     user.Id,
+			Kind:       kind,
+			Amount:     after - user.Quota,
+			Reason:     reason,
+			OperatorId: ledger.OperatorId,
+			RequestId:  strings.TrimSpace(ledger.RequestId),
+			CreatedAt:  common.GetTimestamp(),
+		}
+		return tx.Create(&row).Error
 	})
 	if err != nil {
 		return nil, err

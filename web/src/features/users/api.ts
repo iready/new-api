@@ -149,6 +149,19 @@ export async function deleteUser(
  * Manage user (promote, demote, enable, disable, delete); requires an
  * `admin.user.manage` proof (`admin.user.delete` for deletion)
  */
+export async function manageUsersBatch(
+  ids: number[],
+  action: 'delete' | 'disable' | 'enable',
+  proofToken: string
+): Promise<ApiResponse<{ count: number }>> {
+  const res = await api.post(
+    '/api/user/manage/batch',
+    { ids, action },
+    securityProofConfig(proofToken)
+  )
+  return res.data
+}
+
 export async function manageUser(
   id: number,
   action: ManageUserAction,
@@ -175,6 +188,16 @@ export async function adjustUserQuota(
 /**
  * Reset user's Passkey registration; requires an `admin.user.passkey.reset` proof
  */
+export async function impersonateUser(userId: number): Promise<void> {
+  const res = await api.post('/api/user/auth/impersonate', { user_id: userId })
+  requireServerSuccess(res.data)
+}
+
+export async function exitImpersonation(): Promise<void> {
+  const res = await api.post('/api/user/auth/impersonate/exit')
+  requireServerSuccess(res.data)
+}
+
 export async function resetUserPasskey(
   id: number,
   proofToken: string

@@ -2987,7 +2987,7 @@
     "footer.columns.related.links.oneApi": "Один API",
     "footer.columns.related.title": "Связанные проекты",
     "footer.defaultCopyright": "Все права защищены.",
-    "footer.new\u0061pi.projectAttributionSuffix": "Все права защищены. Разработано участниками проекта.",
+    "footer.newapi.projectAttributionSuffix": "Все права защищены. Разработано участниками проекта.",
     "For a stronger password": "Чтобы сделать пароль надёжнее",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "Для расширенных пользовательских каналов это действует только для маршрутов /v1/responses без преобразования протокола.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Для каналов, добавленных после 10 мая 2025 г., не нужно удалять \".\" из имён моделей при развёртывании",
@@ -7833,6 +7833,22 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Usage Report": "Отчёт об использовании",
+    "API Key Usage Report": "Отчёт по API-ключам",
+    "Token consumption and converted cost per API key.": "Потребление токенов и пересчитанная стоимость по API-ключам.",
+    "Model Usage Report": "Отчёт по моделям",
+    "Request count, token breakdown, cache hit rate, and cost by model.": "Количество запросов, разбивка токенов, процент кэша и стоимость по моделям.",
+    "Channel Usage Report": "Отчёт по каналам",
+    "Token usage, cache hit rate, and cost across upstream channels.": "Использование токенов, процент кэша и стоимость по каналам.",
+    "Cache Hit Rate": "Доля попаданий в кэш",
+    "Failed to load usage report": "Не удалось загрузить отчёт об использовании",
+    "Cache Tokens": "Кэш-токены",
+    "Metric summary": "Сводка",
+    "Converted cost": "Пересчитанная сумма",
+    "Prompt tokens total": "Входные токены",
+    "Completion tokens total": "Выходные токены",
+    "Cache read tokens": "Чтение из кэша",
+    "Cache hit ratio": "Попадания в кэш"
   }
 }

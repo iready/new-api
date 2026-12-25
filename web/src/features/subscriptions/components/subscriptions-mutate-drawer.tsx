@@ -64,6 +64,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -88,6 +89,60 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: PlanRecord
+}
+
+function formatLimitCount(value: number): string {
+  if (value >= 10000 && value % 10000 === 0) return `${value / 10000}万`
+  if (value >= 10000) return `${Math.round(value / 1000) / 10}万`
+  return String(value)
+}
+
+function WindowLimitPicks({
+  kind,
+  monthlyQuota,
+  value,
+  onPick,
+}: {
+  kind: 'tokens5h' | 'tokensWeek' | 'requests'
+  monthlyQuota: number
+  value: number
+  onPick: (value: number) => void
+}) {
+  const { t } = useTranslation()
+  const options: { id: string; label: string; amount: number }[] = [
+    { id: 'unlimited', label: t('Unlimited'), amount: 0 },
+  ]
+  if (kind === 'requests') {
+    for (const amount of [200, 1000, 5000]) {
+      options.push({ id: String(amount), label: String(amount), amount })
+    }
+  } else if (monthlyQuota > 0) {
+    const divisors = kind === 'tokens5h' ? [30, 20, 10] : [8, 4, 2]
+    for (const divisor of divisors) {
+      const amount = Math.floor(monthlyQuota / divisor)
+      if (amount <= 0) continue
+      options.push({
+        id: `1/${divisor}`,
+        label: `${t('1/{{n}} of monthly quota', { n: divisor })} · ${formatLimitCount(amount)}`,
+        amount,
+      })
+    }
+  }
+  return (
+    <div className='flex flex-wrap gap-1.5'>
+      {options.map((option) => (
+        <Button
+          key={option.id}
+          type='button'
+          size='sm'
+          variant={value === option.amount ? 'default' : 'outline'}
+          onClick={() => onPick(option.amount)}
+        >
+          {option.label}
+        </Button>
+      ))}
+    </div>
+  )
 }
 
 export function SubscriptionsMutateDrawer({
@@ -337,7 +392,9 @@ export function SubscriptionsMutateDrawer({
                   name='price_amount'
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Plan Price')}</FormLabel>
+                      <FormLabel>
+                        {t('Plan Price')} ({currencyLabel})
+                      </FormLabel>
                       <FormControl>
                         <Input
                           {...field}
@@ -353,7 +410,8 @@ export function SubscriptionsMutateDrawer({
                       </FormControl>
                       <FormDescription>
                         {t(
-                          'Amount the user pays to purchase this plan; the actual currency depends on the payment gateway.'
+                          'Amount in {{currency}}. Converted to the billing amount when saved.',
+                          { currency: currencyLabel }
                         )}
                       </FormDescription>
                       <FormMessage />
@@ -399,6 +457,58 @@ export function SubscriptionsMutateDrawer({
                   )}
                 />
               </div>
+
+              <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+                {(
+                  [
+                    ['limit_tokens_5h', '5-hour token limit', 'tokens5h'],
+                    ['limit_requests_5h', '5-hour request limit', 'requests'],
+                    ['limit_tokens_week', 'Weekly token limit', 'tokensWeek'],
+                    ['limit_requests_week', 'Weekly request limit', 'requests'],
+                  ] as const
+                ).map(([name, label, kind]) => (
+                  <FormField
+                    key={name}
+                    control={form.control}
+                    name={name}
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t(label)}</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            type='number'
+                            min={0}
+                            step={1}
+                            onChange={(e) =>
+                              field.onChange(
+                                Number.parseInt(e.target.value, 10) || 0
+                              )
+                            }
+                          />
+                        </FormControl>
+                        <WindowLimitPicks
+                          kind={kind}
+                          monthlyQuota={parseQuotaFromDollars(
+                            Number(form.watch('total_amount') || 0)
+                          )}
+                          value={Number(field.value || 0)}
+                          onPick={field.onChange}
+                        />
+                        <FormDescription>
+                          {t('0 means unlimited')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                ))}
+              </div>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Saving these limits updates existing subscriptions of this plan.'
+                )}
+              </p>
 
               <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
                 <FormField

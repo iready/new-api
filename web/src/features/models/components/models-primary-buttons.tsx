@@ -16,9 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, MoreHorizontal, List, AlertCircle } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -30,8 +34,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useCanEditModelPricing } from '@/features/model-pricing/api'
 import { ROLE } from '@/lib/roles'
+import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { clearUnpricedModels } from '../api'
+import { modelsQueryKeys } from '../lib'
 import { useModels } from './models-provider'
 
 export function ModelsPrimaryButtons() {
@@ -42,6 +49,27 @@ export function ModelsPrimaryButtons() {
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
+  const client = useQueryClient()
+  const [clearOpen, setClearOpen] = useState(false)
+  const clearUnpriced = useMutation({
+    mutationFn: async () => {
+      const response = await clearUnpricedModels()
+      if (!response.success) {
+        throw createServerError(response, t('Failed to clear unpriced models'))
+      }
+      return response.data
+    },
+    onSuccess: async (result) => {
+      await client.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
+      await client.invalidateQueries({ queryKey: ['channels'] })
+      toast.success(
+        t('Cleared {{count}} unpriced models', {
+          count: result.deleted_count,
+        })
+      )
+      setClearOpen(false)
+    },
+  })
 
   const handleCreateModel = () => {
     setCurrentRow(null)
@@ -83,6 +111,13 @@ export function ModelsPrimaryButtons() {
           {t('Model square order')}
         </Button>
       )}
+      <Button
+        onClick={() => setClearOpen(true)}
+        variant='outline'
+        size='sm'
+      >
+        {t('Clear unpriced models')}
+      </Button>
       {/* Create Model */}
       <Button onClick={handleCreateModel} size='sm'>
         <Plus className='h-4 w-4' />
@@ -116,6 +151,20 @@ export function ModelsPrimaryButtons() {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <ConfirmDialog
+        open={clearOpen}
+        onOpenChange={(open) => {
+          if (!clearUnpriced.isPending) setClearOpen(open)
+        }}
+        title={t('Clear unpriced models')}
+        desc={t(
+          'Remove models that show Unset price, and drop those names from channels? Priced models stay.'
+        )}
+        confirmText={t('Clear')}
+        destructive
+        isLoading={clearUnpriced.isPending}
+        handleConfirm={() => clearUnpriced.mutate()}
+      />
     </div>
   )
 }

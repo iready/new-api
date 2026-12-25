@@ -1126,7 +1126,7 @@ export type TieredPricingEditorProps = {
 
 type EditorMode = 'visual' | 'raw'
 
-function parseTierEditorDocument(source: string): VisualBillingDocument | null {
+export function parseTierEditorDocument(source: string): VisualBillingDocument | null {
   return parseVisualBillingDocument(
     source || generateExprFromVisualConfig(createDefaultVisualConfig())
   )

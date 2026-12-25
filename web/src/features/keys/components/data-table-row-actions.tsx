@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Row } from '@tanstack/react-table'
+import { useNavigate } from '@tanstack/react-router'
 import {
+  BookOpen,
   Trash2,
   Edit,
   Power,
@@ -84,6 +86,7 @@ export function DataTableRowActions<TData>({
   row,
 }: DataTableRowActionsProps<TData>) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const apiKey = apiKeySchema.parse(row.original)
   const {
     setOpen,
@@ -354,6 +357,19 @@ export function DataTableRowActions<TData>({
           {t('AstrLink')}
           <DropdownMenuShortcut>
             <ExternalLink size={16} aria-hidden='true' />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            navigate({
+              to: '/keys/workbuddy',
+              search: { id: apiKey.id },
+            })
+          }}
+        >
+          {t('WorkBuddy setup')}
+          <DropdownMenuShortcut>
+            <BookOpen size={16} />
           </DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem

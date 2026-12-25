@@ -150,6 +150,8 @@ export interface TopupInfo {
   enable_waffo_pancake_topup?: boolean
   /** Minimum topup amount for Waffo Pancake */
   waffo_pancake_min_topup?: number
+  /** Whether offline transfer topup is enabled */
+  enable_offline_topup?: boolean
   /** Whether redemption code usage is enabled */
   enable_redemption?: boolean
   /** Whether compliance confirmation has been completed */
@@ -180,8 +182,8 @@ export interface RedemptionRequest {
  * Payment request parameters
  */
 export interface PaymentRequest {
-  /** Topup amount */
-  amount: number
+  /** Topup amount in yuan, up to 12 decimal places */
+  amount: string
   /** Payment method identifier */
   payment_method: string
 }
@@ -190,8 +192,8 @@ export interface PaymentRequest {
  * Waffo payment request parameters
  */
 export interface WaffoPaymentRequest {
-  /** Topup amount */
-  amount: number
+  /** Topup amount in yuan, up to 12 decimal places */
+  amount: string
   /** Optional server-side Waffo payment method index */
   pay_method_index?: number
 }
@@ -200,16 +202,16 @@ export interface WaffoPaymentRequest {
  * Waffo Pancake payment request parameters
  */
 export interface WaffoPancakePaymentRequest {
-  /** Topup amount */
-  amount: number
+  /** Topup amount in yuan, up to 12 decimal places */
+  amount: string
 }
 
 /**
  * Amount calculation request
  */
 export interface AmountRequest {
-  /** Topup amount to calculate */
-  amount: number
+  /** Topup amount in yuan, up to 12 decimal places */
+  amount: string
 }
 
 /**
@@ -247,7 +249,7 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus = 'success' | 'pending' | 'expired' | 'failed'
 
 /**
  * Topup billing record
@@ -257,10 +259,10 @@ export interface TopupRecord {
   id: number
   /** User ID */
   user_id: number
-  /** Topup amount (quota) */
-  amount: number
-  /** Payment amount (actual money paid) */
-  money: number
+  /** Topup face in yuan, up to 12 decimal places */
+  amount: string | number
+  /** Amount paid in yuan, up to 12 decimal places */
+  money: string | number
   /** Trade/order number */
   trade_no: string
   /** Payment method type */
@@ -271,6 +273,14 @@ export interface TopupRecord {
   complete_time?: number
   /** Payment status */
   status: TopupStatus
+  /** Offline transfer serial number */
+  trans_no?: string
+  /** Applicant remark */
+  remark?: string
+  /** Audit note */
+  operate_explain?: string
+  /** Stored receipt filename; empty when there is no image */
+  receipt_image?: string
 }
 
 /**

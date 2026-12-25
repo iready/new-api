@@ -29,6 +29,7 @@ var DataExportEnabled = true
 var DataExportInterval = 5         // unit: minute
 var DataExportDefaultTime = "hour" // unit: minute
 var DefaultCollapseSidebar = false // default value of collapse sidebar
+var SubscriptionActiveLimit = 1    // max active subscriptions per user; 0 means no limit
 
 // Any options with "Secret", "Token" in its key won't be return by GetOptions
 

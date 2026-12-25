@@ -3,6 +3,8 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -12,10 +14,16 @@ import (
 
 func manageUserQuota(c *gin.Context, req ManageRequest) {
 	action := "generic"
+	reason := strings.TrimSpace(req.Reason)
+	requestID := strings.TrimSpace(req.RequestId)
 	params := model.AuditFields{
 		"target_user_id":  req.Id,
 		"mode":            req.Mode,
 		"requested_quota": req.Value,
+		"reason":          reason,
+	}
+	if requestID != "" {
+		params["request_id"] = requestID
 	}
 	switch req.Mode {
 	case "add":
@@ -42,8 +50,15 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 			}, c)
 		markAuditLogged(c)
 	}()
+	if reason == "" || utf8.RuneCountInString(reason) > 200 || utf8.RuneCountInString(requestID) > 64 {
+		params["failure_reason"] = "invalid_parameters"
+		common.ApiErrorT(c, "A reason is required")
+		return
+	}
 
-	adjustment, err := model.AdjustUserQuota(req.Id, c.GetInt("role"), req.Mode, req.Value)
+	adjustment, err := model.AdjustUserQuota(req.Id, c.GetInt("role"), req.Mode, req.Value, &model.FinanceLedger{
+		Reason: reason, OperatorId: c.GetInt("id"), RequestId: requestID,
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrInvalidUserQuotaAdjustment):

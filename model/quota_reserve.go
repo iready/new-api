@@ -215,8 +215,12 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 
 	result, err := cacheTryReserveTokenQuota(id, key, int64(quota))
 	if err == nil && result == cacheQuotaMiss {
-		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
-			result, err = cacheTryReserveTokenQuota(id, key, int64(quota))
+		if token, hydrateErr := GetTokenById(id); hydrateErr == nil {
+			if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
+				common.SysLog(common.LogText("failed to init token cache: %s", cacheErr.Error()))
+			} else {
+				result, err = cacheTryReserveTokenQuota(id, token.Key, int64(quota))
+			}
 		}
 	}
 	if err != nil || result == cacheQuotaMiss {

@@ -1557,6 +1557,115 @@ func isManageableChannelStatus(status int) bool {
 	return status == common.ChannelStatusEnabled || status == common.ChannelStatusManuallyDisabled
 }
 
+type channelFieldsBatchRequest struct {
+	Ids               []int   `json:"ids"`
+	Models            *string `json:"models"`
+	ModelMapping      *string `json:"model_mapping"`
+	Group             *string `json:"group"`
+	Priority          *int64  `json:"priority"`
+	Weight            *uint   `json:"weight"`
+	ParamOverride     *string `json:"param_override"`
+	HeaderOverride    *string `json:"header_override"`
+	StatusCodeMapping *string `json:"status_code_mapping"`
+	AutoBan           *int    `json:"auto_ban"`
+}
+
+// BatchUpdateChannelFields overwrites selected configuration fields on the
+// listed channels. Omitted (nil) fields remain untouched on each channel;
+// provided fields (including 0 or empty string) overwrite every listed channel.
+func BatchUpdateChannelFields(c *gin.Context) {
+	req := channelFieldsBatchRequest{}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Ids) == 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if req.Models == nil && req.ModelMapping == nil && req.Group == nil &&
+		req.Priority == nil && req.Weight == nil && req.ParamOverride == nil &&
+		req.HeaderOverride == nil && req.StatusCodeMapping == nil && req.AutoBan == nil {
+		common.ApiErrorT(c, "No fields to update")
+		return
+	}
+	if req.Models != nil {
+		trimmed := strings.TrimSpace(*req.Models)
+		if trimmed == "" {
+			common.ApiErrorT(c, "Models cannot be empty")
+			return
+		}
+		req.Models = common.GetPointer(trimmed)
+	}
+	if req.Group != nil {
+		trimmed := strings.TrimSpace(*req.Group)
+		if trimmed == "" {
+			common.ApiErrorT(c, "Groups cannot be empty")
+			return
+		}
+		req.Group = common.GetPointer(trimmed)
+	}
+	validateOptionalJSON := func(ptr **string, errMsg string) bool {
+		if *ptr == nil {
+			return true
+		}
+		trimmed := strings.TrimSpace(**ptr)
+		if trimmed != "" && !json.Valid([]byte(trimmed)) {
+			common.ApiErrorT(c, errMsg)
+			return false
+		}
+		*ptr = common.GetPointer(trimmed)
+		return true
+	}
+	if !validateOptionalJSON(&req.ModelMapping, "Model mapping must be valid JSON format") {
+		return
+	}
+	if !validateOptionalJSON(&req.ParamOverride, "Parameter override must be valid JSON format") {
+		return
+	}
+	if !validateOptionalJSON(&req.HeaderOverride, "Header override must be valid JSON format") {
+		return
+	}
+	if !validateOptionalJSON(&req.StatusCodeMapping, "Status code mapping must be valid JSON format") {
+		return
+	}
+	if req.AutoBan != nil && *req.AutoBan != 0 && *req.AutoBan != 1 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+
+	changed, err := model.EditChannelsFieldsByIds(req.Ids, model.ChannelBatchFields{
+		Models:            req.Models,
+		ModelMapping:      req.ModelMapping,
+		Group:             req.Group,
+		Priority:          req.Priority,
+		Weight:            req.Weight,
+		ParamOverride:     req.ParamOverride,
+		HeaderOverride:    req.HeaderOverride,
+		StatusCodeMapping: req.StatusCodeMapping,
+		AutoBan:           req.AutoBan,
+	})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	model.InitChannelCache()
+	recordManageAudit(c, "channel.fields_update_batch", map[string]any{
+		"count":               changed,
+		"total":               len(req.Ids),
+		"models":              req.Models != nil,
+		"model_mapping":       req.ModelMapping != nil,
+		"group":               req.Group != nil,
+		"priority":            req.Priority != nil,
+		"weight":              req.Weight != nil,
+		"param_override":      req.ParamOverride != nil,
+		"header_override":     req.HeaderOverride != nil,
+		"status_code_mapping": req.StatusCodeMapping != nil,
+		"auto_ban":            req.AutoBan != nil,
+	})
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    changed,
+	})
+}
+
 // equalStringPtr 比较两个 *string 是否相等（均为 nil 视为相等）。
 func equalStringPtr(a, b *string) bool {
 	if a == nil && b == nil {
@@ -1869,6 +1978,15 @@ func CopyChannel(c *gin.Context) {
 		common.SysError(common.LogText("failed to clone channel: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to copy channel. Please try again later")
 		return
+	}
+	// A managed provider plugin channel owns no key: its accounts are copied
+	// as bindings, pointing at the same rows.
+	if model.ManagedUpstreamPluginKey(&clone) != "" {
+		if bindings, err := model.ChannelUpstreamAccountBindings(id); err == nil {
+			for _, binding := range bindings {
+				_ = model.BindChannelUpstreamAccount(clone.Id, binding.AccountId)
+			}
+		}
 	}
 	model.InitChannelCache()
 	recordManageAudit(c, "channel.copy", map[string]any{
