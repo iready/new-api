@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/QuantumNous/new-api/kjbill"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -27,7 +28,7 @@ func (k *kjFunding) Source() string { return BillingSourceWallet }
 
 func (k *kjFunding) PreConsume(int) error { return nil }
 
-func (k *kjFunding) Settle(int) error { return nil }
+func (k *kjFunding) Settle(int, *model.SettlementToken) error { return nil }
 
 func (k *kjFunding) Refund() error {
 	if k == nil || !k.held || kjbill.Global() == nil {
@@ -100,7 +101,6 @@ func (s *BillingSession) settleKJLocked(k *kjFunding, actualQuota int) error {
 		return err
 	}
 	k.held = false
-	s.fundingSettled = true
 	s.settled = true
 	return nil
 }
