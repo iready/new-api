@@ -42,6 +42,8 @@ const (
 	maxToolCount = 10_000
 	// maxBalanceWindows bounds the windows of a parseBalance result.
 	maxBalanceWindows = 32
+	// maxBalanceDetails bounds the per-package rows of a parseBalance result.
+	maxBalanceDetails = 128
 	// MaxCheckKeyMessageRunes bounds the message checkKey shows the
 	// administrator saving a channel.
 	MaxCheckKeyMessageRunes = 512
@@ -444,14 +446,18 @@ type SignResult struct {
 	Query   map[string]string
 }
 
-// CallSignRequest runs signRequest(ctx, {method, url, headers, bodySha256}).
-func (p *LoadedPlugin) CallSignRequest(ctx context.Context, hookCtx CredentialContext, method, requestURL string, headers map[string]string, bodySHA256 string) (SignResult, error) {
-	result, err := p.Engine.Call(ctx, "signRequest", hookCtx.value(), map[string]any{
+// CallSignRequest runs signRequest(ctx, {method, url, headers, bodySha256, body?}).
+func (p *LoadedPlugin) CallSignRequest(ctx context.Context, hookCtx CredentialContext, method, requestURL string, headers map[string]string, bodySHA256 string, body ...string) (SignResult, error) {
+	req := map[string]any{
 		"method":     method,
 		"url":        requestURL,
 		"headers":    headers,
 		"bodySha256": bodySHA256,
-	})
+	}
+	if len(body) > 0 && len(body[0]) > 0 && len(body[0]) <= 16<<20 && utf8.ValidString(body[0]) {
+		req["body"] = body[0]
+	}
+	result, err := p.Engine.Call(ctx, "signRequest", hookCtx.value(), req)
 	if err != nil {
 		return SignResult{}, err
 	}
@@ -1953,6 +1959,22 @@ type BalanceResult struct {
 	Currency  string          `json:"currency"`
 	Unlimited bool            `json:"unlimited"`
 	Windows   []BalanceWindow `json:"windows"`
+	// Details break the balance into its vendor packages, when the vendor
+	// reports them: name, remaining/used/size, deduction end and grant reason.
+	Details []BalanceDetail `json:"details,omitempty"`
+}
+
+// BalanceDetail is one package contributing to an account's balance.
+type BalanceDetail struct {
+	Name        LocalizedText `json:"name"`
+	Remaining   float64       `json:"remaining"`
+	Used        float64       `json:"used"`
+	Size        float64       `json:"size"`
+	Unit        string        `json:"unit,omitempty"`
+	ExpiresAt   int64         `json:"expiresAt,omitempty"`
+	GrantReason string        `json:"grantReason,omitempty"`
+	InUse       bool          `json:"inUse,omitempty"`
+	Expired     bool          `json:"expired,omitempty"`
 }
 
 // BalanceWindow is one quota window: what is used of the limit in unit, and
@@ -1983,6 +2005,26 @@ func (p *LoadedPlugin) CallBuildBalanceRequest(ctx context.Context, hookCtx Cred
 	var request ConvertedRequest
 	if err == nil {
 		request, err = decodeConvertedRequest(object, text, "buildBalanceRequest result", requestBalance)
+	}
+	if err != nil {
+		return ConvertedRequest{}, fmt.Errorf("plugin %s %w", p.Meta.Key, err)
+	}
+	return request, nil
+}
+
+// CallBuildModelListRequest runs buildModelListRequest(ctx) for a plugin
+// whose vendor model list needs more than the route's GET: the returned
+// request is sent as the first step of FetchModelList, and its reply still
+// goes through convertResponse.
+func (p *LoadedPlugin) CallBuildModelListRequest(ctx context.Context, hookCtx CredentialContext) (ConvertedRequest, error) {
+	result, text, err := p.Engine.CallPathWithMemberJSON(ctx, 0, "body", "buildModelListRequest", nil, balanceContext(hookCtx, nil))
+	if err != nil {
+		return ConvertedRequest{}, err
+	}
+	object, err := resultObject(result, "buildModelListRequest result")
+	var request ConvertedRequest
+	if err == nil {
+		request, err = decodeConvertedRequest(object, text, "buildModelListRequest result", requestBalance)
 	}
 	if err != nil {
 		return ConvertedRequest{}, fmt.Errorf("plugin %s %w", p.Meta.Key, err)
@@ -2043,7 +2085,7 @@ func (p *LoadedPlugin) CallParseBalance(ctx context.Context, hookCtx CredentialC
 
 // decodeBalanceResult reads {amount, currency, unlimited?, windows?}.
 func decodeBalanceResult(object map[string]any, subject string) (BalanceResult, error) {
-	if err := allowMembers(object, subject, "amount", "currency", "unlimited", "windows"); err != nil {
+	if err := allowMembers(object, subject, "amount", "currency", "unlimited", "windows", "details"); err != nil {
 		return BalanceResult{}, err
 	}
 	result := BalanceResult{Windows: []BalanceWindow{}}
@@ -2085,6 +2127,19 @@ func decodeBalanceResult(object map[string]any, subject string) (BalanceResult, 
 			result.Windows = append(result.Windows, window)
 		}
 	}
+	if value, exists := object["details"]; exists && value != nil {
+		items, isArray := value.([]any)
+		if !isArray || len(items) > maxBalanceDetails {
+			return BalanceResult{}, fmt.Errorf("%s details must be an array of at most %d rows", subject, maxBalanceDetails)
+		}
+		for index, item := range items {
+			detail, err := decodeBalanceDetail(item, fmt.Sprintf("%s details[%d]", subject, index))
+			if err != nil {
+				return BalanceResult{}, err
+			}
+			result.Details = append(result.Details, detail)
+		}
+	}
 	if result.Amount == nil && !result.Unlimited && len(result.Windows) == 0 {
 		return BalanceResult{}, fmt.Errorf("%s must have an amount, unlimited or windows", subject)
 	}
@@ -2092,6 +2147,58 @@ func decodeBalanceResult(object map[string]any, subject string) (BalanceResult, 
 }
 
 var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// decodeBalanceDetail reads one package row of a parseBalance result.
+func decodeBalanceDetail(value any, subject string) (BalanceDetail, error) {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return BalanceDetail{}, fmt.Errorf("%s must be an object", subject)
+	}
+	if err := allowMembers(object, subject, "name", "remaining", "used", "size", "unit", "expiresAt", "grantReason", "inUse", "expired"); err != nil {
+		return BalanceDetail{}, err
+	}
+	var detail BalanceDetail
+	var err error
+	if detail.Name, err = decodeLocalizedText(object["name"], subject+" name", maxLoginTextRunes); err != nil {
+		return BalanceDetail{}, err
+	}
+	for _, member := range []struct {
+		name   string
+		target *float64
+	}{{"remaining", &detail.Remaining}, {"used", &detail.Used}, {"size", &detail.Size}} {
+		number, isNumber := floatValue(object[member.name])
+		if !isNumber || math.IsNaN(number) || math.IsInf(number, 0) {
+			return BalanceDetail{}, fmt.Errorf("%s %s must be a finite number", subject, member.name)
+		}
+		*member.target = number
+	}
+	if detail.Unit, err = optionalString(object, "unit", subject); err != nil || len(detail.Unit) > 32 || strings.IndexFunc(detail.Unit, unicode.IsControl) >= 0 {
+		return BalanceDetail{}, fmt.Errorf("%s unit must be a short string", subject)
+	}
+	if detail.GrantReason, err = optionalString(object, "grantReason", subject); err != nil || len(detail.GrantReason) > 128 {
+		return BalanceDetail{}, fmt.Errorf("%s grantReason must be a short string", subject)
+	}
+	if raw, exists := object["expiresAt"]; exists && raw != nil {
+		seconds, isInteger := integerValue(raw)
+		if !isInteger || seconds < 0 {
+			return BalanceDetail{}, fmt.Errorf("%s expiresAt must be unix seconds", subject)
+		}
+		detail.ExpiresAt = seconds
+	}
+	for _, member := range []struct {
+		name   string
+		target *bool
+	}{{"inUse", &detail.InUse}, {"expired", &detail.Expired}} {
+		if raw, exists := object[member.name]; exists && raw != nil {
+			flag, isBool := raw.(bool)
+			if !isBool {
+				return BalanceDetail{}, fmt.Errorf("%s %s must be a boolean", subject, member.name)
+			}
+			*member.target = flag
+		}
+	}
+	return detail, nil
+}
 
 func decodeBalanceWindow(value any, subject string) (BalanceWindow, error) {
 	object, ok := value.(map[string]any)

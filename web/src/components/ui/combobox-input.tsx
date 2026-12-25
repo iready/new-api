@@ -82,9 +82,11 @@ export function ComboboxInput({
   // from treating option clicks as outside presses.
   const [dropdown, setDropdown] = React.useState<{
     container: HTMLElement
+    position: 'fixed' | 'absolute'
     top: number
     left: number
     width: number
+    flip: boolean
   } | null>(null)
   const pointerFocusRef = React.useRef(false)
   const selectedOption = React.useMemo(
@@ -129,6 +131,11 @@ export function ComboboxInput({
   }, [open])
 
   // Position the portaled dropdown under the input and follow scroll/resize.
+  // A containing-block ancestor (a dialog centres itself with `translate`) makes
+  // `fixed` resolve against that ancestor instead of the viewport, so the
+  // dropdown then switches to absolute coordinates inside it. Note that CSS
+  // `translate`/`scale`/`rotate` establish a containing block just like
+  // `transform` does — Tailwind v4 emits the individual properties.
   React.useEffect(() => {
     if (!open) {
       setDropdown(null)
@@ -140,11 +147,29 @@ export function ComboboxInput({
       input.closest<HTMLElement>('[role="dialog"]') ?? document.body
     const measure = () => {
       const rect = input.getBoundingClientRect()
+      const inViewport = container === document.body
+      let contained = false
+      if (!inViewport) {
+        const style = window.getComputedStyle(container)
+        contained =
+          style.transform !== 'none' ||
+          style.translate !== 'none' ||
+          style.scale !== 'none' ||
+          style.rotate !== 'none'
+      }
+      const origin = contained ? container.getBoundingClientRect() : null
+      const scrollTop = contained ? container.scrollTop : 0
+      const scrollLeft = contained ? container.scrollLeft : 0
+      const flip =
+        window.innerHeight - rect.bottom < 240 && rect.top > 240
+      const anchor = flip ? rect.top - 4 : rect.bottom + 4
       setDropdown({
         container,
-        top: rect.bottom + 4,
-        left: rect.left,
+        position: contained ? 'absolute' : 'fixed',
+        top: anchor - (origin?.top ?? 0) + scrollTop,
+        left: rect.left - (origin?.left ?? 0) + scrollLeft,
         width: rect.width,
+        flip,
       })
     }
     measure()
@@ -290,10 +315,11 @@ export function ComboboxInput({
           <div
             ref={dropdownRef}
             style={{
-              position: 'fixed',
+              position: dropdown.position,
               top: dropdown.top,
               left: dropdown.left,
               width: dropdown.width,
+              transform: dropdown.flip ? 'translateY(-100%)' : undefined,
             }}
             className={cn(
               'bg-popover text-popover-foreground z-100 rounded-md border shadow-md',

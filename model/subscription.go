@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/samber/hot"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -198,6 +199,12 @@ type SubscriptionPlan struct {
 	QuotaResetPeriod        string `json:"quota_reset_period" gorm:"type:varchar(16);default:'never'"`
 	QuotaResetCustomSeconds int64  `json:"quota_reset_custom_seconds" gorm:"type:bigint;default:0"`
 
+	// Window limits. 0 means unlimited. Snapshotted onto the user subscription at purchase.
+	LimitTokens5h     int64 `json:"limit_tokens_5h" gorm:"column:limit_tokens_5h;type:bigint;not null;default:0"`
+	LimitRequests5h   int64 `json:"limit_requests_5h" gorm:"column:limit_requests_5h;type:bigint;not null;default:0"`
+	LimitTokensWeek   int64 `json:"limit_tokens_week" gorm:"column:limit_tokens_week;type:bigint;not null;default:0"`
+	LimitRequestsWeek int64 `json:"limit_requests_week" gorm:"column:limit_requests_week;type:bigint;not null;default:0"`
+
 	CreatedAt int64 `json:"created_at" gorm:"bigint"`
 	UpdatedAt int64 `json:"updated_at" gorm:"bigint"`
 }
@@ -289,6 +296,12 @@ type UserSubscription struct {
 	// Whether wallet fallback is allowed after this subscription's quota is exhausted (snapshot from plan)
 	AllowWalletOverflow bool `json:"allow_wallet_overflow"`
 
+	// Window limits snapshotted from the plan. 0 means unlimited.
+	LimitTokens5h     int64 `json:"limit_tokens_5h" gorm:"column:limit_tokens_5h;type:bigint;not null;default:0"`
+	LimitRequests5h   int64 `json:"limit_requests_5h" gorm:"column:limit_requests_5h;type:bigint;not null;default:0"`
+	LimitTokensWeek   int64 `json:"limit_tokens_week" gorm:"column:limit_tokens_week;type:bigint;not null;default:0"`
+	LimitRequestsWeek int64 `json:"limit_requests_week" gorm:"column:limit_requests_week;type:bigint;not null;default:0"`
+
 	CreatedAt int64 `json:"created_at" gorm:"bigint"`
 	UpdatedAt int64 `json:"updated_at" gorm:"bigint"`
 }
@@ -306,7 +319,8 @@ func (s *UserSubscription) BeforeUpdate(tx *gorm.DB) error {
 }
 
 type SubscriptionSummary struct {
-	Subscription *UserSubscription `json:"subscription"`
+	Subscription *UserSubscription    `json:"subscription"`
+	Windows      *SubscriptionWindows `json:"windows,omitempty"`
 }
 
 type SubscriptionResetResult struct {
@@ -516,6 +530,17 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		}
 	}
 	nowUnix := GetDBTimestamp()
+	if common.SubscriptionActiveLimit > 0 {
+		var active int64
+		if err := tx.Model(&UserSubscription{}).
+			Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", nowUnix).
+			Count(&active).Error; err != nil {
+			return nil, err
+		}
+		if active >= int64(common.SubscriptionActiveLimit) {
+			return nil, errors.New("已达到同时生效套餐上限")
+		}
+	}
 	now := time.Unix(nowUnix, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
@@ -561,6 +586,10 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		PrevUserGroup:       prevGroup,
 		DowngradeGroup:      strings.TrimSpace(plan.DowngradeGroup),
 		AllowWalletOverflow: allowWalletOverflow,
+		LimitTokens5h:       plan.LimitTokens5h,
+		LimitRequests5h:     plan.LimitRequests5h,
+		LimitTokensWeek:     plan.LimitTokensWeek,
+		LimitRequestsWeek:   plan.LimitRequestsWeek,
 		CreatedAt:           common.GetTimestamp(),
 		UpdatedAt:           common.GetTimestamp(),
 	}
@@ -672,8 +701,8 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			topup = TopUp{
 				UserId:        order.UserId,
-				Amount:        0,
-				Money:         order.Money,
+				Amount:        decimal.Zero,
+				Money:         decimal.NewFromFloat(order.Money),
 				TradeNo:       order.TradeNo,
 				PaymentMethod: order.PaymentMethod,
 				CreateTime:    order.CreateTime,
@@ -684,7 +713,7 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 		}
 		return err
 	}
-	topup.Money = order.Money
+	topup.Money = decimal.NewFromFloat(order.Money)
 	if topup.PaymentMethod == "" {
 		topup.PaymentMethod = order.PaymentMethod
 	} else if topup.PaymentMethod != order.PaymentMethod {
@@ -762,7 +791,7 @@ func calcSubscriptionBalanceQuota(priceAmount float64) (int, error) {
 	if common.QuotaPerUnit <= 0 {
 		return 0, common.NewMessage("Quota unit is misconfigured")
 	}
-	quota := decimal.NewFromFloat(priceAmount).
+	quota := operation_setting.PlanPayAmount(priceAmount).
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
 		Ceil()
 	return common.WalletQuotaFromDecimalStrict(quota)
@@ -1258,11 +1287,15 @@ type SubscriptionPreConsumeRecord struct {
 	Id                 int    `json:"id"`
 	RequestId          string `json:"request_id" gorm:"type:varchar(64);uniqueIndex"`
 	UserId             int    `json:"user_id" gorm:"index"`
-	UserSubscriptionId int    `json:"user_subscription_id" gorm:"index"`
+	UserSubscriptionId int    `json:"user_subscription_id" gorm:"index;index:idx_sub_preconsume_window,priority:1"`
 	PreConsumed        int64  `json:"pre_consumed" gorm:"type:bigint;not null;default:0"`
 	Status             string `json:"status" gorm:"type:varchar(32);index"` // consumed/refunded
-	CreatedAt          int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt          int64  `json:"updated_at" gorm:"bigint;index"`
+	// AdmittedAt is the database time when this request was admitted. Window usage is counted by this column.
+	AdmittedAt int64 `json:"admitted_at" gorm:"type:bigint;not null;default:0;index:idx_sub_preconsume_window,priority:2"`
+	// Tokens is the settled token count. It stays 0 until settlement, so an in-flight request does not consume the token window.
+	Tokens    int64 `json:"tokens" gorm:"type:bigint;not null;default:0"`
+	CreatedAt int64 `json:"created_at" gorm:"bigint"`
+	UpdatedAt int64 `json:"updated_at" gorm:"bigint;index"`
 }
 
 func (r *SubscriptionPreConsumeRecord) BeforeCreate(tx *gorm.DB) error {
@@ -1313,6 +1346,177 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 	return tx.Save(sub).Error
 }
 
+const rollingWindowSeconds int64 = 18000
+
+var beijingTime = time.FixedZone("UTC+8", 8*3600)
+
+// SubscriptionWindowError is returned when every eligible subscription is over a window limit.
+type SubscriptionWindowError struct {
+	Window  string
+	Metric  string
+	RetryAt int64
+}
+
+func (e *SubscriptionWindowError) Error() string {
+	if e == nil {
+		return "subscription window limit"
+	}
+	return fmt.Sprintf("subscription window limit: %s %s", e.Window, e.Metric)
+}
+
+type SubscriptionWindowMetric struct {
+	Limit     int64 `json:"limit"`
+	Used      int64 `json:"used"`
+	Remaining int64 `json:"remaining"`
+	ResetAt   int64 `json:"reset_at"`
+}
+
+type SubscriptionWindowPair struct {
+	Tokens   SubscriptionWindowMetric `json:"tokens"`
+	Requests SubscriptionWindowMetric `json:"requests"`
+}
+
+type SubscriptionWindows struct {
+	Rolling5h    SubscriptionWindowPair `json:"rolling_5h"`
+	CalendarWeek SubscriptionWindowPair `json:"calendar_week"`
+}
+
+func calendarWeekBounds(now int64) (start, end int64) {
+	t := time.Unix(now, 0).In(beijingTime)
+	daysSinceMonday := (int(t.Weekday()) + 6) % 7
+	startTime := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, beijingTime).AddDate(0, 0, -daysSinceMonday)
+	return startTime.Unix(), startTime.AddDate(0, 0, 7).Unix()
+}
+
+func preferWindowError(cur, next *SubscriptionWindowError) *SubscriptionWindowError {
+	if cur == nil {
+		return next
+	}
+	if next == nil {
+		return cur
+	}
+	if next.RetryAt > 0 && (cur.RetryAt == 0 || next.RetryAt < cur.RetryAt) {
+		return next
+	}
+	return cur
+}
+
+type subscriptionWindowAgg struct {
+	Requests int64
+	Tokens   int64
+	Oldest   int64
+}
+
+func subscriptionWindowUsage(tx *gorm.DB, subscriptionId int, from, to int64, rolling bool) (subscriptionWindowAgg, error) {
+	q := tx.Model(&SubscriptionPreConsumeRecord{}).
+		Where("user_subscription_id = ? AND status <> ?", subscriptionId, "refunded")
+	if rolling {
+		q = q.Where("admitted_at > ? AND admitted_at <= ?", from, to)
+	} else {
+		q = q.Where("admitted_at >= ? AND admitted_at < ?", from, to)
+	}
+	var agg subscriptionWindowAgg
+	err := q.Select("COUNT(*) AS requests, COALESCE(SUM(tokens), 0) AS tokens, COALESCE(MIN(admitted_at), 0) AS oldest").
+		Scan(&agg).Error
+	return agg, err
+}
+
+func windowMetric(limit, used, resetAt int64) SubscriptionWindowMetric {
+	remaining := int64(0)
+	if limit > 0 {
+		remaining = limit - used
+		if remaining < 0 {
+			remaining = 0
+		}
+	}
+	return SubscriptionWindowMetric{Limit: limit, Used: used, Remaining: remaining, ResetAt: resetAt}
+}
+
+func checkSubscriptionWindows(tx *gorm.DB, sub *UserSubscription, now int64) (*SubscriptionWindowError, error) {
+	weekStart, weekEnd := calendarWeekBounds(now)
+	checks := []struct {
+		name       string
+		tokenLimit int64
+		reqLimit   int64
+		from, to   int64
+		rolling    bool
+	}{
+		{"rolling_5h", sub.LimitTokens5h, sub.LimitRequests5h, now - rollingWindowSeconds, now, true},
+		{"calendar_week", sub.LimitTokensWeek, sub.LimitRequestsWeek, weekStart, weekEnd, false},
+	}
+	for _, c := range checks {
+		if c.tokenLimit <= 0 && c.reqLimit <= 0 {
+			continue
+		}
+		agg, err := subscriptionWindowUsage(tx, sub.Id, c.from, c.to, c.rolling)
+		if err != nil {
+			return nil, err
+		}
+		retryAt := c.to
+		if c.rolling {
+			retryAt = 0
+			if agg.Oldest > 0 {
+				retryAt = agg.Oldest + rollingWindowSeconds
+			}
+		}
+		if c.reqLimit > 0 && agg.Requests+1 > c.reqLimit {
+			return &SubscriptionWindowError{Window: c.name, Metric: "requests", RetryAt: retryAt}, nil
+		}
+		if c.tokenLimit > 0 && agg.Tokens >= c.tokenLimit {
+			return &SubscriptionWindowError{Window: c.name, Metric: "tokens", RetryAt: retryAt}, nil
+		}
+	}
+	return nil, nil
+}
+
+// AttachSubscriptionWindows fills window usage for the self subscription payload.
+func AttachSubscriptionWindows(summaries []SubscriptionSummary) error {
+	if len(summaries) == 0 || DB == nil {
+		return nil
+	}
+	now := GetDBTimestamp()
+	weekStart, weekEnd := calendarWeekBounds(now)
+	for i := range summaries {
+		sub := summaries[i].Subscription
+		if sub == nil {
+			continue
+		}
+		rolling, err := subscriptionWindowUsage(DB, sub.Id, now-rollingWindowSeconds, now, true)
+		if err != nil {
+			return err
+		}
+		week, err := subscriptionWindowUsage(DB, sub.Id, weekStart, weekEnd, false)
+		if err != nil {
+			return err
+		}
+		rollingReset := int64(0)
+		if rolling.Oldest > 0 {
+			rollingReset = rolling.Oldest + rollingWindowSeconds
+		}
+		summaries[i].Windows = &SubscriptionWindows{
+			Rolling5h: SubscriptionWindowPair{
+				Tokens:   windowMetric(sub.LimitTokens5h, rolling.Tokens, rollingReset),
+				Requests: windowMetric(sub.LimitRequests5h, rolling.Requests, rollingReset),
+			},
+			CalendarWeek: SubscriptionWindowPair{
+				Tokens:   windowMetric(sub.LimitTokensWeek, week.Tokens, weekEnd),
+				Requests: windowMetric(sub.LimitRequestsWeek, week.Requests, weekEnd),
+			},
+		}
+	}
+	return nil
+}
+
+// SetSubscriptionPreConsumeTokens writes the settled token count for a request.
+func SetSubscriptionPreConsumeTokens(requestId string, tokens int64) error {
+	if strings.TrimSpace(requestId) == "" || tokens < 0 {
+		return nil
+	}
+	return DB.Model(&SubscriptionPreConsumeRecord{}).
+		Where("request_id = ? AND status <> ?", requestId, "refunded").
+		Update("tokens", tokens).Error
+}
+
 // PreConsumeUserSubscription pre-consumes from any active subscription total quota.
 func PreConsumeUserSubscription(requestId string, userId int, modelName string, quotaType int, amount int64) (*SubscriptionPreConsumeResult, error) {
 	if userId <= 0 {
@@ -1327,6 +1531,8 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 	now := GetDBTimestamp()
 
 	returnValue := &SubscriptionPreConsumeResult{}
+	var windowErr *SubscriptionWindowError
+	quotaMiss := false
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var existing SubscriptionPreConsumeRecord
@@ -1373,8 +1579,17 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			if sub.AmountTotal > 0 {
 				remain := sub.AmountTotal - usedBefore
 				if remain < amount {
+					quotaMiss = true
 					continue
 				}
+			}
+			werr, err := checkSubscriptionWindows(tx, &sub, now)
+			if err != nil {
+				return err
+			}
+			if werr != nil {
+				windowErr = preferWindowError(windowErr, werr)
+				continue
 			}
 			record := &SubscriptionPreConsumeRecord{
 				RequestId:          requestId,
@@ -1382,6 +1597,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				UserSubscriptionId: sub.Id,
 				PreConsumed:        amount,
 				Status:             "consumed",
+				AdmittedAt:         now,
 			}
 			if err := tx.Create(record).Error; err != nil {
 				var dup SubscriptionPreConsumeRecord
@@ -1408,6 +1624,9 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			returnValue.AmountUsedBefore = usedBefore
 			returnValue.AmountUsedAfter = sub.AmountUsed
 			return nil
+		}
+		if windowErr != nil && !quotaMiss {
+			return windowErr
 		}
 		return fmt.Errorf("subscription quota insufficient, need=%d", amount)
 	})
@@ -1489,7 +1708,7 @@ func ResetDueSubscriptions(limit int) (int, error) {
 // CleanupSubscriptionPreConsumeRecords removes old idempotency records to keep table small.
 func CleanupSubscriptionPreConsumeRecords(olderThanSeconds int64) (int64, error) {
 	if olderThanSeconds <= 0 {
-		olderThanSeconds = 7 * 24 * 3600
+		olderThanSeconds = 8 * 24 * 3600
 	}
 	cutoff := GetDBTimestamp() - olderThanSeconds
 	res := DB.Where("updated_at < ?", cutoff).Delete(&SubscriptionPreConsumeRecord{})

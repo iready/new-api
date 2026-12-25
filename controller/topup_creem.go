@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"io"
 	"net/http"
 	"time"
@@ -113,11 +114,15 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 	reference := fmt.Sprintf("creem-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
 
-	// 先创建订单记录，使用产品配置的金额和充值额度
+	// 产品额度按「1 元 = QuotaPerUnit」折成面额，完成时再乘回去。
+	face := decimal.Zero
+	if common.QuotaPerUnit > 0 {
+		face = operation_setting.RoundYuan(decimal.NewFromInt(selectedProduct.Quota).Div(decimal.NewFromFloat(common.QuotaPerUnit)))
+	}
 	topUp := &model.TopUp{
 		UserId:          id,
-		Amount:          selectedProduct.Quota, // 充值额度
-		Money:           selectedProduct.Price, // 支付金额
+		Amount:          face,
+		Money:           decimal.NewFromFloat(selectedProduct.Price),
 		TradeNo:         referenceId,
 		PaymentMethod:   model.PaymentMethodCreem,
 		PaymentProvider: model.PaymentProviderCreem,
@@ -363,7 +368,7 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 		return
 	}
 
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up succeeded trade_no=%s creem_order_id=%s quota=%d money=%.2f client_ip=%s", referenceId, event.Object.Order.Id, topUp.Amount, topUp.Money, c.ClientIP()))
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem top-up succeeded trade_no=%s creem_order_id=%s quota=%s money=%s client_ip=%s", referenceId, event.Object.Order.Id, topUp.Amount.String(), topUp.Money.String(), c.ClientIP()))
 	c.Status(http.StatusOK)
 }
 

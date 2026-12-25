@@ -2,6 +2,7 @@ package providerplugin
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,10 +12,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	common2 "github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -101,6 +105,17 @@ func nextRequestBody(step jsplugin.ConvertedRequest, files map[string]*multipart
 	return body, contentType, err
 }
 
+// requestWantsGzip reports a step that declared the gzip transport itself.
+func requestWantsGzip(headers map[string]string) bool {
+	for name, value := range headers {
+		if strings.EqualFold(strings.TrimSpace(name), "Content-Encoding") &&
+			strings.Contains(strings.ToLower(value), "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
 // bodyHash is the hex SHA-256 of a request body, which signRequest gets.
 func bodyHash(body []byte) string {
 	sum := sha256.Sum256(body)
@@ -127,7 +142,27 @@ func (a *Adaptor) sendStep(c *gin.Context, info *relaycommon.RelayInfo, step jsp
 	default:
 		method = http.MethodGet
 	}
+	// A step that declares the gzip transport (the official CLI ships chat
+	// bodies gzipped) is compressed here, after signing material is chosen:
+	// hooks only produce text bodies, so the host owns the compression.
+	if body != nil && requestWantsGzip(step.Headers) {
+		var buf bytes.Buffer
+		writer := gzip.NewWriter(&buf)
+		_, gzipErr := writer.Write(body)
+		if gzipErr == nil {
+			gzipErr = writer.Close()
+		}
+		if gzipErr != nil {
+			return nil, fmt.Errorf("gzip request body: %w", gzipErr)
+		}
+		body = buf.Bytes()
+	}
 	a.bodySHA256 = bodyHash(body)
+	if len(body) > 0 && len(body) <= 16<<20 && utf8.Valid(body) {
+		a.rawBody = string(body)
+	} else {
+		a.rawBody = ""
+	}
 	// A credential line is no API key, so {api_key} in header overrides is
 	// empty while the request is built.
 	if a.credential != nil {
@@ -231,6 +266,9 @@ func (a *Adaptor) readStep(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 	}
 	_ = resp.Body.Close()
 	hookCtx := a.hookContext(c, info)
+	if !success {
+		recordRetryAfter(c, resp.Header)
+	}
 	hookCtx.State = state
 	converted, upstreamErr, err := a.plugin.CallConvertResponse(c.Request.Context(), hookCtx, resp.StatusCode, firstValues(resp.Header), raw)
 	switch {
@@ -370,4 +408,26 @@ func (a *Adaptor) dialWebSocket(c *gin.Context, info *relaycommon.RelayInfo, req
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("plugin %s upstream WebSocket dial to %s failed: %w", a.plugin.Meta.Key, target.Host, err), types.ErrorCodeDoRequestFailed, statusCode)
 	}
 	return session, nil
+}
+
+// recordRetryAfter keeps the Retry-After of a failed upstream answer, in
+// seconds, for the channel error handling that parks a throttled credential.
+func recordRetryAfter(c *gin.Context, header http.Header) {
+	value := strings.TrimSpace(header.Get("Retry-After"))
+	if value == "" {
+		return
+	}
+	var seconds int64
+	if number, err := strconv.ParseInt(value, 10, 64); err == nil {
+		seconds = number
+	} else if when, err := http.ParseTime(value); err == nil {
+		seconds = int64(time.Until(when).Seconds()) + 1
+	}
+	if seconds <= 0 {
+		return
+	}
+	if seconds > 86400 {
+		seconds = 86400
+	}
+	common2.SetContextKey(c, constant.ContextKeyUpstreamRetryAfter, int(seconds))
 }

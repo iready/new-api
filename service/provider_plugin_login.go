@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MoeForge/moego/regexp"
@@ -81,8 +82,14 @@ type PluginLoginResult struct {
 // every write, so the compare-and-swap on the whole payload never confuses
 // two states.
 type pluginLoginPayload struct {
-	Seq             int64               `json:"seq"`
-	ChannelID       int                 `json:"channel_id"`
+	Seq       int64 `json:"seq"`
+	ChannelID int   `json:"channel_id"`
+	// An account login has no channel: it names the plugin and the address the
+	// account's refreshes and check-ins will use.
+	PluginKey       string              `json:"plugin_key,omitempty"`
+	BaseURL         string              `json:"base_url,omitempty"`
+	Proxy           string              `json:"proxy,omitempty"`
+	PluginConfig    json.RawMessage     `json:"plugin_config,omitempty"`
 	KeyIndex        *int                `json:"key_index"`
 	Add             bool                `json:"add,omitempty"`
 	CodeVerifier    string              `json:"code_verifier"`
@@ -100,10 +107,12 @@ type pluginLoginPayload struct {
 
 var vendorErrorCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.\-]{1,64}$`)
 
-// PluginLoginRedirectURI is the callback address of a plugin's logins. Each
-// plugin has its own, so a callback cannot reach another plugin's flow.
+// PluginLoginRedirectURI is the callback address of a plugin's logins. Every
+// plugin shares one root path because vendors that pin the callback shape only
+// accept <origin>/authorize (Trae rejects any deeper path); the flow itself
+// records which plugin started it, so the shared address stays unambiguous.
 func PluginLoginRedirectURI(pluginKey string) string {
-	return strings.TrimRight(system_setting.ServerAddress, "/") + "/oauth/plugin/" + pluginKey + "/callback"
+	return strings.TrimRight(system_setting.ServerAddress, "/") + "/authorize"
 }
 
 // loginPluginOfChannel returns the plugin of a task plugin channel when it
@@ -145,6 +154,9 @@ func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channel
 	plugin, err := loginPluginOfChannel(channel)
 	if err != nil {
 		return PluginLoginResult{}, err
+	}
+	if model.IsManagedUpstreamPlugin(plugin.Meta.Key) {
+		return PluginLoginResult{}, common.NewMessage("Managed plugin accounts are logged in on the Upstream accounts page, then bound to channels")
 	}
 	var credential json.RawMessage
 	if keyIndex != nil {
@@ -197,6 +209,57 @@ func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channel
 	return flow.result(step), nil
 }
 
+// StartPluginAccountLogin opens a login flow for one account, with no
+// channel: the account keeps the base URL and proxy of this flow, and the
+// finished credential is stored on the account alone.
+func StartPluginAccountLogin(ctx context.Context, identity PluginLoginIdentity, pluginKey, baseURL, proxy string) (PluginLoginResult, error) {
+	plugin, ok := jsplugin.DefaultRegistry.Get(pluginKey)
+	if !ok || !plugin.HasProviderHook("login") {
+		return PluginLoginResult{}, common.NewMessage("This plugin does not support login")
+	}
+	if !model.IsManagedUpstreamPlugin(pluginKey) {
+		return PluginLoginResult{}, common.NewMessage("This plugin does not use managed upstream accounts")
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = plugin.Meta.BaseURL
+	}
+	verifier, err := randomURLToken()
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	nonce, err := randomURLToken()
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	now := time.Now()
+	payload := pluginLoginPayload{
+		PluginKey: pluginKey, BaseURL: strings.TrimSpace(baseURL), Proxy: proxy,
+		CodeVerifier: verifier, Nonce: nonce,
+		ClaimedUntil: now.Add(pluginLoginClaimTTL).Unix(),
+	}
+	encoded, err := common.Marshal(payload)
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
+		Purpose:   model.AuthFlowPurposePluginLogin,
+		Provider:  pluginKey,
+		UserId:    identity.UserID,
+		SessionId: identity.SessionID,
+		Payload:   string(encoded),
+		ExpiresAt: now.Add(PluginLoginFlowTTL),
+	})
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	flow := pluginLoginFlow{token: token, plugin: plugin, identity: identity, payload: payload, stored: string(encoded)}
+	step, err := flow.call(ctx, nil)
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	return flow.result(step), nil
+}
+
 // ContinuePluginLogin submits the browser's input to the current step.
 func ContinuePluginLogin(ctx context.Context, identity PluginLoginIdentity, channelID int, token string, input PluginLoginInput) (PluginLoginResult, error) {
 	flow, err := loadPluginLoginFlow(identity, token, "")
@@ -205,6 +268,19 @@ func ContinuePluginLogin(ctx context.Context, identity PluginLoginIdentity, chan
 	}
 	if flow.payload.ChannelID != channelID {
 		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
+	}
+	if input.Poll && input.CallbackURL == "" && input.Fields == nil {
+		// A vendor callback finishes the flow in its own request; report that
+		// result here instead of calling the plugin again.
+		if done, ok := takeFinishedLoginFlow(token); ok {
+			return done, nil
+		}
+		// A redirect step waits for the vendor to call back. Polling must not
+		// call the plugin (it would restart the step) and must not error, or the
+		// waiting dialog would spin on failures.
+		if flow.payload.Step == jsplugin.LoginStepRedirect {
+			return flow.result(PluginLoginStepView{Type: jsplugin.LoginStepPending, Interval: flow.payload.Interval}), nil
+		}
 	}
 	var pluginInput any
 	switch {
@@ -247,16 +323,69 @@ func ContinuePluginLogin(ctx context.Context, identity PluginLoginIdentity, chan
 	if err != nil {
 		return PluginLoginResult{}, err
 	}
-	return flow.result(step), nil
+	result := flow.result(step)
+	rememberFinishedLoginFlow(result)
+	return result, nil
 }
 
 // CompletePluginLoginCallback handles the redirect back from the vendor,
 // which the callback page of the plugin posts.
+// finishedLoginFlows hands the result of a vendor callback back to the dialog
+// that is polling. A callback completes the flow inside its own request, so the
+// waiting dialog cannot observe it through the plugin; the entry carries the
+// step for a short while and the next poll consumes it.
+var finishedLoginFlows sync.Map // flow token -> finishedLoginFlow
+
+type finishedLoginFlow struct {
+	result    PluginLoginResult
+	expiresAt time.Time
+}
+
+const finishedLoginFlowTTL = 5 * time.Minute
+
+func rememberFinishedLoginFlow(result PluginLoginResult) {
+	if result.Flow == "" || result.Step.Type == "" {
+		return
+	}
+	finishedLoginFlows.Store(result.Flow, finishedLoginFlow{
+		result:    result,
+		expiresAt: time.Now().Add(finishedLoginFlowTTL),
+	})
+}
+
+// takeFinishedLoginFlow returns and removes the result of a finished flow.
+func takeFinishedLoginFlow(token string) (PluginLoginResult, bool) {
+	value, ok := finishedLoginFlows.LoadAndDelete(token)
+	if !ok {
+		return PluginLoginResult{}, false
+	}
+	entry, ok := value.(finishedLoginFlow)
+	if !ok || time.Now().After(entry.expiresAt) {
+		return PluginLoginResult{}, false
+	}
+	return entry.result, true
+}
+
+// callbackState reads the flow id out of a vendor callback. Vendors name it
+// differently: a standard state parameter, Trae's loginTraceID, or the
+// login_trace_id the login page echoes.
+func callbackState(params map[string]string) string {
+	for _, key := range []string{"state", "loginTraceID", "login_trace_id"} {
+		if value := strings.TrimSpace(params[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// CompletePluginLoginCallback handles the redirect back from the vendor, which
+// the callback page of the plugin posts.
 func CompletePluginLoginCallback(ctx context.Context, identity PluginLoginIdentity, pluginKey string, params map[string]string) (PluginLoginResult, error) {
 	if len(params) > maxPluginLoginCallbackParams {
 		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
 	}
-	state := params["state"]
+	state := callbackState(params)
+	params["state"] = state
 	if state == "" || pluginKey == "" {
 		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
 	}
@@ -266,6 +395,49 @@ func CompletePluginLoginCallback(ctx context.Context, identity PluginLoginIdenti
 	if err != nil {
 		return PluginLoginResult{}, err
 	}
+	return completeLoadedFlow(ctx, flow, params)
+}
+
+// CompletePluginLoginCallbackByState completes the flow named by the callback
+// without being told the plugin: the flow records the plugin that started it.
+// Vendors that pin the callback path (Trae only redirects to <origin>/authorize)
+// cannot carry a plugin segment, so their callback arrives here.
+func CompletePluginLoginCallbackByState(ctx context.Context, identity PluginLoginIdentity, params map[string]string) (PluginLoginResult, error) {
+	if len(params) > maxPluginLoginCallbackParams {
+		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
+	}
+	state := callbackState(params)
+	params["state"] = state
+	if state == "" {
+		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
+	}
+	flow, err := loadPluginLoginFlow(identity, state, "")
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	return completeLoadedFlow(ctx, flow, params)
+}
+
+// CompletePluginLoginCallbackLocal completes the flow named by a vendor's
+// browser redirect, which carries no dashboard session.
+func CompletePluginLoginCallbackLocal(ctx context.Context, params map[string]string) (PluginLoginResult, error) {
+	if len(params) > maxPluginLoginCallbackParams {
+		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
+	}
+	state := callbackState(params)
+	params["state"] = state
+	if state == "" {
+		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
+	}
+	flow, err := loadPluginLoginFlowForCallback(state)
+	if err != nil {
+		return PluginLoginResult{}, err
+	}
+	return completeLoadedFlow(ctx, flow, params)
+}
+
+// completeLoadedFlow submits a callback to the plugin that owns the flow.
+func completeLoadedFlow(ctx context.Context, flow *pluginLoginFlow, params map[string]string) (PluginLoginResult, error) {
 	if flow.payload.Step != jsplugin.LoginStepRedirect && flow.payload.Step != jsplugin.LoginStepPaste {
 		return PluginLoginResult{}, common.NewMessage("This login step does not accept this input")
 	}
@@ -314,6 +486,34 @@ type pluginLoginFlow struct {
 	credential json.RawMessage
 }
 
+func (f *pluginLoginFlow) loginBaseURL() string {
+	if f.channel != nil {
+		return f.channel.GetBaseURL()
+	}
+	return f.payload.BaseURL
+}
+
+func (f *pluginLoginFlow) loginProxy() string {
+	if f.channel != nil {
+		return f.channel.GetSetting().Proxy
+	}
+	return f.payload.Proxy
+}
+
+func (f *pluginLoginFlow) loginConfig() json.RawMessage {
+	if f.channel != nil {
+		return f.channel.GetOtherSettings().PluginConfig
+	}
+	return f.payload.PluginConfig
+}
+
+func (f *pluginLoginFlow) loginChannelName() string {
+	if f.channel == nil {
+		return ""
+	}
+	return f.channel.Name
+}
+
 func (f *pluginLoginFlow) match() model.AuthFlowMatch {
 	return model.AuthFlowMatch{
 		Purpose:   model.AuthFlowPurposePluginLogin,
@@ -324,22 +524,42 @@ func (f *pluginLoginFlow) match() model.AuthFlowMatch {
 }
 
 func (f *pluginLoginFlow) result(step PluginLoginStepView) PluginLoginResult {
-	return PluginLoginResult{Flow: f.token, ChannelID: f.payload.ChannelID, ChannelName: f.channel.Name, Plugin: f.plugin.Meta.Key, Step: step}
+	return PluginLoginResult{Flow: f.token, ChannelID: f.payload.ChannelID, ChannelName: f.loginChannelName(), Plugin: f.plugin.Meta.Key, Step: step}
 }
 
 // loadPluginLoginFlow reads an unconsumed, unexpired flow of the same
 // administrator and session; pluginKey, when set, must be its plugin.
 func loadPluginLoginFlow(identity PluginLoginIdentity, token, pluginKey string) (*pluginLoginFlow, error) {
-	invalid := common.NewMessage("Login flow is invalid or has expired")
-	if token == "" || identity.UserID <= 0 || identity.SessionID == "" {
-		return nil, invalid
+	if identity.UserID <= 0 || identity.SessionID == "" {
+		return nil, common.NewMessage("Login flow is invalid or has expired")
 	}
-	stored, err := model.GetAuthFlow(token, model.AuthFlowMatch{
+	return loadPluginLoginFlowByMatch(token, model.AuthFlowMatch{
 		Purpose:   model.AuthFlowPurposePluginLogin,
 		Provider:  pluginKey,
 		UserId:    identity.UserID,
 		SessionId: identity.SessionID,
 	})
+}
+
+// loadPluginLoginFlowForCallback reads the flow named by the state a vendor
+// echoed back. That request is a cross-site browser navigation, so the
+// dashboard session cookie is not sent and no session identity exists; the
+// flow is bound by its unguessable, single-use state token instead.
+func loadPluginLoginFlowForCallback(token string) (*pluginLoginFlow, error) {
+	return loadPluginLoginFlowByMatch(token, model.AuthFlowMatch{
+		Purpose: model.AuthFlowPurposePluginLogin,
+	})
+}
+
+// loadPluginLoginFlowByMatch loads an unconsumed flow and rebuilds its plugin
+// context. The plugin comes from the stored row, so a callback that cannot name
+// a plugin still reaches the one that started the flow.
+func loadPluginLoginFlowByMatch(token string, match model.AuthFlowMatch) (*pluginLoginFlow, error) {
+	invalid := common.NewMessage("Login flow is invalid or has expired")
+	if token == "" {
+		return nil, invalid
+	}
+	stored, err := model.GetAuthFlow(token, match)
 	if err != nil {
 		return nil, invalid
 	}
@@ -347,18 +567,29 @@ func loadPluginLoginFlow(identity PluginLoginIdentity, token, pluginKey string) 
 	if err = common.UnmarshalJsonStr(stored.Payload, &payload); err != nil {
 		return nil, invalid
 	}
-	channel, err := model.GetChannelById(payload.ChannelID, true)
-	if err != nil {
-		return nil, invalid
-	}
-	plugin, err := loginPluginOfChannel(channel)
-	if err != nil {
-		return nil, err
+	var channel *model.Channel
+	var plugin *jsplugin.LoadedPlugin
+	if payload.ChannelID > 0 {
+		channel, err = model.GetChannelById(payload.ChannelID, true)
+		if err != nil {
+			return nil, invalid
+		}
+		plugin, err = loginPluginOfChannel(channel)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// An account login names its plugin directly; there is no channel.
+		loaded, ok := jsplugin.DefaultRegistry.Get(stored.Provider)
+		if !ok || !loaded.HasProviderHook("login") {
+			return nil, invalid
+		}
+		plugin = loaded
 	}
 	if plugin.Meta.Key != stored.Provider {
 		return nil, invalid
 	}
-	flow := &pluginLoginFlow{token: token, plugin: plugin, channel: channel, identity: identity, payload: payload, stored: stored.Payload}
+	flow := &pluginLoginFlow{token: token, plugin: plugin, channel: channel, payload: payload, stored: stored.Payload}
 	if payload.KeyIndex != nil {
 		lines := pluginCredentialKeyLines(channel)
 		if *payload.KeyIndex < len(lines) {
@@ -484,15 +715,15 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 	codeChallenge := sha256.Sum256([]byte(f.payload.CodeVerifier))
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginCredentialHookTimeout)
 	defer cancel()
-	hookCtx = PluginCredentialHookContext(hookCtx, f.plugin, f.channel.GetBaseURL(), f.channel.GetSetting().Proxy)
-	step, err := f.plugin.CallLogin(hookCtx, f.channel.GetBaseURL(), jsplugin.LoginContext{
+	hookCtx = PluginCredentialHookContext(hookCtx, f.plugin, f.loginBaseURL(), f.loginProxy())
+	step, err := f.plugin.CallLogin(hookCtx, f.loginBaseURL(), jsplugin.LoginContext{
 		State:         f.token,
 		Nonce:         f.payload.Nonce,
 		CodeVerifier:  f.payload.CodeVerifier,
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(codeChallenge[:]),
 		RedirectURI:   PluginLoginRedirectURI(f.plugin.Meta.Key),
 		Session:       f.payload.Session,
-		Config:        f.plugin.ChannelConfigFor(f.channel.GetOtherSettings().PluginConfig),
+		Config:        f.plugin.ChannelConfigFor(f.loginConfig()),
 	}, f.credential, input)
 	if err != nil {
 		f.logFailure(pluginErrorCategory(err))
@@ -506,6 +737,13 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 	}
 	if step.Type == jsplugin.LoginStepDone {
 		return f.finish(step)
+	}
+	// A redirect step sends the browser to a callback on this instance. Without
+	// a configured server address that address is a bare path, which the vendor
+	// cannot redirect to, so the login would stall with no explanation.
+	if step.Type == jsplugin.LoginStepRedirect && strings.TrimSpace(system_setting.ServerAddress) == "" {
+		// The flow stays unconsumed so it can be retried once the address is set.
+		return PluginLoginStepView{}, common.NewMessage("Server address is not configured: set it under System Settings - Site - Server Address so the vendor can redirect the browser back to this instance")
 	}
 	next := f.payload
 	next.Step = step.Type
@@ -575,13 +813,19 @@ func (f *pluginLoginFlow) finish(step jsplugin.LoginStep) (PluginLoginStepView, 
 		if step.Result.AccountID != "" && pluginAccountLoggedIn(f.plugin.Meta.Key, step.Result.AccountID) {
 			return
 		}
-		revokePluginCredentialData(f.plugin.Meta.Key, f.channel.GetBaseURL(), f.channel.GetSetting().Proxy, f.payload.ChannelID, f.channel.GetOtherSettings().PluginConfig, []json.RawMessage{step.Result.Credential})
+		revokePluginCredentialData(f.plugin.Meta.Key, f.loginBaseURL(), f.loginProxy(), f.payload.ChannelID, f.loginConfig(), []json.RawMessage{step.Result.Credential})
 	}
 	if _, err := model.ConsumeAuthFlow(f.token, f.match()); err != nil {
 		revoke()
 		return PluginLoginStepView{}, common.NewMessage("Login flow is invalid or has expired")
 	}
-	view, err := StorePluginLoginCredential(f.payload.ChannelID, f.plugin.Meta.Key, f.payload.KeyIndex, f.payload.Add, *step.Result)
+	var view PluginCredentialView
+	var err error
+	if f.payload.ChannelID == 0 {
+		view, err = storeUpstreamAccountLogin(f.plugin.Meta.Key, f.loginBaseURL(), f.loginProxy(), f.loginConfig(), *step.Result)
+	} else {
+		view, err = StorePluginLoginCredential(f.payload.ChannelID, f.plugin.Meta.Key, f.payload.KeyIndex, f.payload.Add, *step.Result)
+	}
 	if err != nil {
 		f.logFailure("store_failed")
 		revoke()
@@ -707,6 +951,53 @@ func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, 
 		return nil
 	})
 	return view, err
+}
+
+// storeUpstreamAccountLogin writes the account row a finished login returned,
+// without binding it anywhere. A manual disable survives a new login; only the
+// auto-disable that asked for the login is cleared.
+func storeUpstreamAccountLogin(pluginKey, baseURL, proxy string, pluginConfig json.RawMessage, result jsplugin.CredentialResult) (PluginCredentialView, error) {
+	view := PluginCredentialView{}
+	if !model.IsManagedUpstreamPlugin(pluginKey) {
+		return view, common.NewMessage("This plugin does not use managed upstream accounts")
+	}
+	if result.AccountID == "" {
+		return view, common.NewMessage("The plugin did not return an account id")
+	}
+	credential := jsplugin.Credential{
+		Plugin: pluginKey, Data: result.Credential, Headers: result.Headers, Query: result.Query,
+		ExpiresAt: result.ExpiresAt, AccountID: result.AccountID, Label: result.Label,
+	}
+	line, err := credential.Line()
+	if err != nil {
+		return view, err
+	}
+	status, reason, disabledAt := common.ChannelStatusEnabled, "", int64(0)
+	if existing := model.CachedUpstreamAccountByKey(pluginKey, result.AccountID); existing != nil {
+		status = existing.Status
+		if status == common.ChannelStatusAutoDisabled && existing.DisabledReason == model.ChannelStatusReasonPluginNeedsLogin {
+			status, reason, disabledAt = common.ChannelStatusEnabled, "", 0
+		}
+		if existing.BaseUrl != "" {
+			baseURL = existing.BaseUrl
+		}
+		if existing.Proxy != "" {
+			proxy = existing.Proxy
+		}
+		if len(existing.PluginConfig) > 0 {
+			pluginConfig = json.RawMessage(existing.PluginConfig)
+		}
+	}
+	account, err := model.SaveUpstreamAccount(&model.UpstreamAccount{
+		Plugin: pluginKey, AccountId: result.AccountID, Label: result.Label,
+		Credential: line, ExpiresAt: result.ExpiresAt, Status: status,
+		DisabledReason: reason, DisabledTime: disabledAt,
+		BaseUrl: baseURL, Proxy: proxy, PluginConfig: string(pluginConfig),
+	})
+	if err != nil {
+		return view, err
+	}
+	return PluginCredentialView{Index: 0, Label: account.Label, AccountID: account.AccountId, ExpiresAt: account.ExpiresAt}, nil
 }
 
 // enablePluginLoginChannel re-enables the key line at index, and the

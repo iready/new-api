@@ -87,6 +87,7 @@ const (
 
 	// quota error
 	ErrorCodeInsufficientUserQuota      ErrorCode = "insufficient_user_quota"
+	ErrorCodeSubscriptionWindowLimit    ErrorCode = "subscription_window_limit"
 	ErrorCodePreConsumeTokenQuotaFailed ErrorCode = "pre_consume_token_quota_failed"
 )
 
@@ -262,6 +263,9 @@ func (e *NewAPIError) ToOpenAIError(upstreamURLs ...string) OpenAIError {
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)
+	}
+	if len(e.Metadata) > 0 {
+		result.Metadata = e.Metadata
 	}
 	return result
 }

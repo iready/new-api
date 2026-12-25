@@ -2987,7 +2987,7 @@
     "footer.columns.related.links.oneApi": "1つのAPI",
     "footer.columns.related.title": "関連プロジェクト",
     "footer.defaultCopyright": "すべての権利を留保します。",
-    "footer.new\u0061pi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
+    "footer.newapi.projectAttributionSuffix": "すべての権利を留保します。プロジェクトコントリビューターにより設計・開発されています。",
     "For a stronger password": "より強いパスワードにするには",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "高度なカスタムチャネルでは、プロトコル変換を行わない /v1/responses ルートにのみ適用されます。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "2025 年 5 月 10 日以降に追加されたチャネルの場合、デプロイ時にモデル名から「.」を削除する必要はありません",
@@ -7833,6 +7833,22 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Usage Report": "使用状況レポート",
+    "API Key Usage Report": "APIキー使用状況レポート",
+    "Token consumption and converted cost per API key.": "APIキーごとのトークン消費量と換算金額。",
+    "Model Usage Report": "モデル使用状況レポート",
+    "Request count, token breakdown, cache hit rate, and cost by model.": "モデル別のリクエスト数、トークン内訳、キャッシュヒット率、費用。",
+    "Channel Usage Report": "チャネル使用状況レポート",
+    "Token usage, cache hit rate, and cost across upstream channels.": "上流チャネル別のトークン使用量、キャッシュヒット率、費用。",
+    "Cache Hit Rate": "キャッシュヒット率",
+    "Failed to load usage report": "使用状況レポートの読み込みに失敗しました",
+    "Cache Tokens": "キャッシュトークン",
+    "Metric summary": "リクエスト合計",
+    "Converted cost": "換算金額",
+    "Prompt tokens total": "入力トークン",
+    "Completion tokens total": "出力トークン",
+    "Cache read tokens": "キャッシュ読取",
+    "Cache hit ratio": "ヒット率"
   }
 }

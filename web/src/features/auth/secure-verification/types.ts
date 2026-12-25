@@ -42,6 +42,7 @@ export type SecurityProofScope =
   | 'admin.user.create'
   | 'admin.user.update'
   | 'admin.user.delete'
+  | 'admin.user.batch'
   | 'admin.user.manage'
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
@@ -49,6 +50,8 @@ export type SecurityProofScope =
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
+
+export type AdminUserBatchAction = 'delete' | 'disable' | 'enable'
 
 export type VerificationOperation =
   | { scope: 'channel.key.read'; context: { channel_id: number } }
@@ -69,6 +72,10 @@ export type VerificationOperation =
   | {
       scope: 'admin.user.manage'
       context: { user_id: number; action: AdminUserManageAction }
+    }
+  | {
+      scope: 'admin.user.batch'
+      context: { action: AdminUserBatchAction; user_ids: number[] }
     }
   | {
       scope: 'admin.user.binding.clear'

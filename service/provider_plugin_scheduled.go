@@ -396,6 +396,30 @@ func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsp
 	return delay, status, statusChanged && status == common.ChannelStatusAutoDisabled, balanceErr
 }
 
+// RunPluginScheduledNow runs one key's scheduled hook now, as a timer run
+// would: the same eligibility checks, credential refresh, and applying the
+// returned credential, balance, status and notification. Only the master may
+// run it, since the timer runs there.
+func RunPluginScheduledNow(ctx context.Context, channelID, keyIndex int) error {
+	if !common.IsMasterNode {
+		return errors.New("scheduled plugin work runs on the master node only")
+	}
+	channel, err := model.GetChannelById(channelID, true)
+	if err != nil {
+		return err
+	}
+	plugin, ok := PluginOfChannel(channel)
+	if !ok || !plugin.HasProviderHook("scheduled") {
+		return errors.New("this channel's plugin has no scheduled hook")
+	}
+	lines := pluginCredentialKeyLines(channel)
+	if keyIndex < 0 || keyIndex >= len(lines) {
+		return errors.New("key index out of range")
+	}
+	_, _, _, err = runScheduledPlugin(ctx, channel, plugin, keyIndex, lines[keyIndex], "timer")
+	return err
+}
+
 // scheduledKeyIdentity distinguishes replacement keys without retaining their
 // secrets. Credential data changes on refresh; account identity stays stable.
 func scheduledKeyIdentity(plugin *jsplugin.LoadedPlugin, line string) uint64 {

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Save } from 'lucide-react'
+import { toast } from 'sonner'
 import {
   forwardRef,
   useCallback,
@@ -34,6 +35,7 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
+import { Spinner } from '@/components/ui/spinner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -113,7 +115,9 @@ import { PriceInput, PriceLane } from './model-pricing-inputs'
 import { formatPricingNumber } from './pricing-format'
 import { TaskPluginPricingEditor } from './task-plugin-pricing-editor'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
-import { TieredPricingEditor } from './tiered-pricing-editor'
+import { getChannels } from '@/features/channels/api'
+import { getModelPricing } from '@/features/model-pricing/api'
+import { parseTierEditorDocument, TieredPricingEditor } from './tiered-pricing-editor'
 
 export type { ModelRatioData } from './model-pricing-core'
 
@@ -828,6 +832,83 @@ export const ModelPricingEditorPanel = forwardRef<
     setEditorReloadToken((token) => token + 1)
   }
 
+  // Copy an existing model's billing config: the fastest way to price a new
+  // model consistently with its channel peers.
+  const [copyOpen, setCopyOpen] = useState(false)
+  const [channels, setChannels] = useState<
+    { id: number; name: string; models: string }[]
+  >([])
+  const [copyChannelId, setCopyChannelId] = useState('')
+  const [copyModel, setCopyModel] = useState('')
+  const [copyBusy, setCopyBusy] = useState(false)
+
+  useEffect(() => {
+    if (!copyOpen || channels.length) return
+    void getChannels({ id_sort: false, p: 1, page_size: 100 })
+      .then((body) => {
+        const items =
+          body?.data?.items ?? (Array.isArray(body?.data) ? body.data : [])
+        setChannels(
+          items.map((item) => ({
+            id: item.id,
+            name: item.name,
+            models: item.models || '',
+          }))
+        )
+      })
+      .catch(() => {
+        // The picker degrades to manual entry when channels cannot load.
+      })
+  }, [copyOpen, channels.length])
+
+  const copyChannelModels = useMemo(() => {
+    const channel = channels.find((item) => String(item.id) === copyChannelId)
+    return channel
+      ? channel.models.split(',').map((m) => m.trim()).filter(Boolean)
+      : []
+  }, [channels, copyChannelId])
+
+  const applyCopiedPricing = async () => {
+    if (!copyModel) return
+    setCopyBusy(true)
+    try {
+      const snapshot = await getModelPricing([copyModel])
+      const entry = snapshot.entries.find((e) => e.model_name === copyModel)
+      const configured = entry?.configured ?? {}
+      const mode = configured['billing_setting.billing_mode'] as
+        | string
+        | undefined
+      if (mode !== 'tiered_expr') {
+        toast.error(
+          t(
+            'The source model uses a pricing mode this editor cannot copy yet'
+          )
+        )
+        return
+      }
+      const expr = String(configured['billing_setting.billing_expr'] ?? '')
+      if (!expr.trim()) {
+        toast.error(t('The source model has no billing expression'))
+        return
+      }
+      const document = parseTierEditorDocument(expr)
+      setVisualDocument(document)
+      setEditorMode(document ? 'visual' : 'raw')
+      setBaseExpr(expr)
+      setBillingExpr(expr)
+      setRequestRuleExpr('')
+      setRawExpr(expr)
+      onBillingExprChange(expr)
+      setEditorReloadToken((token) => token + 1)
+      setCopyOpen(false)
+      toast.success(t('Billing copied from {{model}}', { model: copyModel }))
+    } catch (error) {
+      handleServerError(error, t('Failed to load model pricing'))
+    } finally {
+      setCopyBusy(false)
+    }
+  }
+
   const expressionEditor =
     usesTaskPricing && taskUsageSchema ? (
       <TaskUsagePricingEditor
@@ -906,6 +987,94 @@ export const ModelPricingEditorPanel = forwardRef<
                       </div>
                     </AlertDescription>
                   </Alert>
+                )}
+
+                {isEditMode ? null : (
+                  <div className='bg-card rounded-lg border p-3'>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <span className='text-xs font-medium'>
+                        {t('Copy billing from another model')}
+                      </span>
+                      {copyOpen ? (
+                        <>
+                          <select
+                            className='border-input bg-background h-8 rounded-lg border px-2 text-sm'
+                            value={copyChannelId}
+                            onChange={(event) => {
+                              setCopyChannelId(event.target.value)
+                              setCopyModel('')
+                            }}
+                          >
+                            <option value=''>
+                              {t('Select a channel')}
+                            </option>
+                            {channels.map((channel) => (
+                              <option
+                                key={channel.id}
+                                value={String(channel.id)}
+                              >
+                                {channel.name}
+                              </option>
+                            ))}
+                          </select>
+                          {copyChannelModels.length > 0 && (
+                            <select
+                              className='border-input bg-background h-8 rounded-lg border px-2 text-sm'
+                              value={copyModel}
+                              onChange={(event) =>
+                                setCopyModel(event.target.value)
+                              }
+                            >
+                              <option value=''>
+                                {t('Select a model')}
+                              </option>
+                              {copyChannelModels.map((model) => (
+                                <option key={model} value={model}>
+                                  {model}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <Button
+                            type='button'
+                            size='sm'
+                            disabled={!copyModel || copyBusy}
+                            onClick={() => void applyCopiedPricing()}
+                          >
+                            {copyBusy && <Spinner className='size-3.5' />}
+                            {t('Copy')}
+                          </Button>
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            size='sm'
+                            onClick={() => {
+                              setCopyOpen(false)
+                              setCopyChannelId('')
+                              setCopyModel('')
+                            }}
+                          >
+                            {t('Cancel')}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          className='h-7 text-xs'
+                          onClick={() => setCopyOpen(true)}
+                        >
+                          {t('Copy from a channel model')}
+                        </Button>
+                      )}
+                    </div>
+                    <p className='text-muted-foreground mt-1.5 text-xs'>
+                      {t(
+                        'Copies the billing expression of a model already served by a channel, so a new model is priced consistently with its peers.'
+                      )}
+                    </p>
+                  </div>
                 )}
 
                 {!embedded && (

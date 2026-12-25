@@ -469,6 +469,7 @@ export type UpstreamConfig = {
 
 export type FetchUpstreamRatiosRequest = {
   include_unchanged?: boolean
+  target_models?: string[]
   upstreams: UpstreamConfig[]
   timeout: number
 }

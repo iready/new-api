@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/kjbill"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
@@ -281,17 +282,31 @@ func GetTokenById(id int) (*Token, error) {
 	return &token, err
 }
 
+func presentedKeyIsDigest(key string) bool {
+	return len(key) == 64 && kjbill.DigestKey(key) == key
+}
+
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
+	stored := kjbill.HashKey(key)
+	legacy := !presentedKeyIsDigest(key)
 	if !fromDB && common.RedisEnabled {
-		// Try Redis first
-		token, err := cacheGetTokenByKey(key)
+		token, err := cacheGetTokenByKey(stored)
 		if err == nil {
 			return token, nil
 		}
-		// Don't return error - fall through to DB
+		if legacy {
+			token, err = cacheGetTokenByKey(key)
+			if err == nil {
+				return token, nil
+			}
+		}
 	}
 	token = &Token{}
-	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
+	err = DB.Where(commonKeyCol+" = ?", stored).First(token).Error
+	if err != nil && legacy && errors.Is(err, gorm.ErrRecordNotFound) {
+		err = DB.Where(commonKeyCol+" = ?", key).First(token).Error
+	}
+	if err != nil {
 		return nil, err
 	}
 	if common.RedisEnabled {
@@ -302,6 +317,38 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 	}
 	return token, nil
+}
+
+// MigratePlainTokenKeys rewrites customer API keys to sha256 digests.
+// A presented digest is not accepted as the secret. Call after Redis init so the quota cache moves with the key.
+func MigratePlainTokenKeys() {
+	if DB == nil {
+		return
+	}
+	var rows []Token
+	if err := DB.Select("id", "key").Find(&rows).Error; err != nil {
+		common.SysError(common.LogText("failed to list api keys for digest migration: %s", err.Error()))
+		return
+	}
+	n := 0
+	for _, row := range rows {
+		if row.Key == "" || presentedKeyIsDigest(row.Key) {
+			continue
+		}
+		digest := kjbill.HashKey(row.Key)
+		moveTokenCache(row.Key, digest)
+		res := DB.Exec("UPDATE tokens SET "+commonKeyCol+" = ? WHERE id = ? AND "+commonKeyCol+" = ? AND deleted_at IS NULL", digest, row.Id, row.Key)
+		if res.Error != nil {
+			common.SysError(common.LogText("failed to store api key digest for id %d: %s", row.Id, res.Error.Error()))
+			continue
+		}
+		if res.RowsAffected == 1 {
+			n++
+		}
+	}
+	if n > 0 {
+		common.SysLog(common.LogText("stored %d api keys as digests", n))
+	}
 }
 
 func (token *Token) Insert() error {
@@ -481,6 +528,37 @@ func GetTokenKeysByIds(ids []int, userId int) ([]Token, error) {
 		Where("user_id = ? AND id IN (?)", userId, ids).
 		Find(&tokens).Error
 	return tokens, err
+}
+
+// RotateUserTokenKey replaces a token's secret with a newly generated key while
+// preserving its name, group, quota, expiry, and model limits. The old secret
+// digest is invalidated from Redis immediately so it stops authenticating.
+func RotateUserTokenKey(id, userId int) (string, *Token, error) {
+	token, err := GetTokenByIds(id, userId)
+	if err != nil {
+		return "", nil, err
+	}
+	oldStoredKey := token.Key
+	rawKey, err := common.GenerateKey()
+	if err != nil {
+		return "", nil, err
+	}
+	newDigest := kjbill.HashKey(rawKey)
+	if err := invalidateTokenCacheForMutation(oldStoredKey); err != nil {
+		common.SysLog(common.LogText("failed to invalidate token cache before rotation: %s", err.Error()))
+	}
+	now := common.GetTimestamp()
+	if err := DB.Model(&Token{}).
+		Where("id = ? AND user_id = ?", id, userId).
+		Updates(map[string]any{
+			commonKeyCol:    newDigest,
+			"accessed_time": now,
+		}).Error; err != nil {
+		return "", nil, err
+	}
+	token.Key = newDigest
+	token.AccessedTime = now
+	return "sk-" + rawKey, token, nil
 }
 
 // InvalidateUserTokensCache 清理指定用户所有令牌在 Redis 中的缓存，

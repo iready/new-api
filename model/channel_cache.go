@@ -32,10 +32,12 @@ func InitChannelCache() {
 	channelCacheReloadLock.Lock()
 	defer channelCacheReloadLock.Unlock()
 	if !common.MemoryCacheEnabled {
+		LoadUpstreamAccountCache()
 		InvalidatePricingCache()
 		rebuildTaskAliasView()
 		return
 	}
+	LoadUpstreamAccountCache()
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	var channels []*Channel
@@ -168,10 +170,42 @@ func GetRandomSatisfiedChannel(
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
 
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
+	const maxTierRetrySlots = 8
+	prioritySchedule := make([]int, 0, len(sortedUniquePriorities))
+	for _, priority := range sortedUniquePriorities {
+		tierSlots := 0
+		for _, channelId := range channels {
+			ch := channelsIDM[channelId]
+			if ch == nil || int(ch.GetPriority()) != priority {
+				continue
+			}
+			if ManagedUpstreamPluginKey(ch) != "" {
+				avail := CountAvailableBoundAccounts(ch, model)
+				if avail > 0 {
+					tierSlots += avail
+				}
+			} else {
+				tierSlots++
+			}
+		}
+		if tierSlots <= 0 {
+			tierSlots = 1
+		}
+		if tierSlots > maxTierRetrySlots {
+			tierSlots = maxTierRetrySlots
+		}
+		for range tierSlots {
+			prioritySchedule = append(prioritySchedule, priority)
+		}
 	}
-	targetPriority := int64(sortedUniquePriorities[retry])
+
+	if retry < 0 {
+		retry = 0
+	}
+	if retry >= len(prioritySchedule) {
+		retry = len(prioritySchedule) - 1
+	}
+	targetPriority := int64(prioritySchedule[retry])
 
 	// get the priority for the given retry number
 	var targetChannels []*Channel

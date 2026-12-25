@@ -24,6 +24,7 @@ import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CopyButton } from '@/components/copy-button'
 import { DateTimePicker } from '@/components/datetime-picker'
 import {
   SideDrawerSection,
@@ -112,6 +113,7 @@ export function ApiKeysMutateDrawer({
   const { triggerRefresh } = useApiKeys()
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [issuedKeys, setIssuedKeys] = useState<string[]>([])
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [initializedTarget, setInitializedTarget] = useState<string | null>(
     null
@@ -309,6 +311,7 @@ export function ApiKeysMutateDrawer({
         const count = data.tokenCount || 1
         let successCount = 0
 
+        const created: string[] = []
         for (let i = 0; i < count; i++) {
           const result = await createApiKey({
             ...basePayload,
@@ -319,13 +322,17 @@ export function ApiKeysMutateDrawer({
           })
           if (result.success) {
             successCount++
+            if (result.data?.key) created.push(result.data.key)
           } else {
             handleServerError(result, t(ERROR_MESSAGES.CREATE_FAILED))
             break
           }
         }
 
-        if (successCount > 0) {
+        if (created.length > 0) {
+          setIssuedKeys(created)
+          triggerRefresh()
+        } else if (successCount > 0) {
           toast.success(
             t('Successfully created {{count}} API Key(s)', {
               count: successCount,
@@ -371,7 +378,16 @@ export function ApiKeysMutateDrawer({
   const unlimitedQuota = form.watch('unlimited_quota')
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(v) => {
+        onOpenChange(v)
+        if (!v) {
+          form.reset()
+          setIssuedKeys([])
+        }
+      }}
+    >
       <SheetContent
         className={sideDrawerContentClassName('max-w-none sm:!max-w-[620px]')}
       >
@@ -385,6 +401,24 @@ export function ApiKeysMutateDrawer({
               : t('Add a new API key by providing necessary info.')}
           </SheetDescription>
         </SheetHeader>
+        {issuedKeys.length > 0 ? (
+          <div className='flex flex-col gap-3 px-4'>
+            <p className='text-sm'>
+              {t('Copy these keys now. They will not be shown again.')}
+            </p>
+            {issuedKeys.map((key) => (
+              <div
+                key={key}
+                className='bg-muted/30 flex items-center gap-2 rounded-md border px-3 py-2'
+              >
+                <span className='min-w-0 flex-1 font-mono text-sm break-all'>
+                  {key}
+                </span>
+                <CopyButton value={key} aria-label={t('Copy API key')} />
+              </div>
+            ))}
+          </div>
+        ) : null}
         <Form {...form}>
           <form
             id='api-key-form'
@@ -392,6 +426,7 @@ export function ApiKeysMutateDrawer({
             aria-busy={!isFormInitialized}
             inert={!isFormInitialized || isSubmitting ? true : undefined}
             className={sideDrawerFormClassName('gap-5')}
+            hidden={issuedKeys.length > 0}
           >
             <SideDrawerSection>
               <SideDrawerSectionHeader
@@ -784,14 +819,16 @@ export function ApiKeysMutateDrawer({
           >
             {t('Close')}
           </SheetClose>
-          <Button
-            type='button'
-            onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
-            className='w-full sm:w-auto'
-          >
-            {isSubmitting ? t('Saving...') : t('Save changes')}
-          </Button>
+          {issuedKeys.length > 0 ? null : (
+            <Button
+              type='button'
+              onClick={form.handleSubmit(onSubmit, onInvalid)}
+              disabled={!isFormInitialized || isSubmitting}
+              className='w-full sm:w-auto'
+            >
+              {isSubmitting ? t('Saving...') : t('Save changes')}
+            </Button>
+          )}
         </SheetFooter>
       </SheetContent>
     </Sheet>

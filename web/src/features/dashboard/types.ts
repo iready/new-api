@@ -50,6 +50,27 @@ export interface FlowQuotaDataItem {
   quota?: number
 }
 
+export interface UsageReportItem {
+  key: string
+  label: string
+  id?: number
+  requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  quota: number
+}
+
+export interface UsageReport {
+  summary: UsageReportItem
+  models: UsageReportItem[]
+  channels?: UsageReportItem[]
+  api_keys: UsageReportItem[]
+  start_time: number
+  end_time: number
+}
+
 export type FlowMetric = 'quota' | 'tokens' | 'requests'
 
 export type FlowOverflowMode = 'aggregate' | 'hide'

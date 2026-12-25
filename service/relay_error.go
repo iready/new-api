@@ -1,6 +1,8 @@
 package service
 
 import (
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -72,8 +74,70 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 			DisableChannel(channelError, reason)
 		})
 	}
+	if shouldParkPluginKey(err) {
+		parkThrottledPluginKey(c, channelError, relayInfo, err)
+	}
 
 	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
+}
+
+// shouldParkPluginKey is the single decision that a model on this channel is
+// temporarily rate-limited by the upstream. Context-length errors such as
+// Trae 4026 belong to the caller's prompt, not the account, so they never park
+// the account for other requests.
+func shouldParkPluginKey(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.StatusCode == http.StatusTooManyRequests
+}
+
+const (
+	minPluginParkSeconds     int64 = 60
+	defaultPluginParkSeconds int64 = 120
+	maxPluginParkSeconds     int64 = 300
+)
+
+// parkSeconds picks a short parking window (1-5 minutes) after an upstream 429.
+// Prose reset timestamps in error messages describe daily quota windows, not a
+// multi-hour account lock, so they are never parsed into cooldowns.
+func parkSeconds(c *gin.Context) int64 {
+	if hinted := common.GetContextKeyInt(c, constant.ContextKeyUpstreamRetryAfter); hinted > 0 {
+		seconds := int64(hinted)
+		if seconds < minPluginParkSeconds {
+			return minPluginParkSeconds
+		}
+		if seconds > maxPluginParkSeconds {
+			return maxPluginParkSeconds
+		}
+		return seconds
+	}
+	return defaultPluginParkSeconds
+}
+
+func parkThrottledPluginKey(c *gin.Context, channelError types.ChannelError, relayInfo *relaycommon.RelayInfo, err *types.NewAPIError) {
+	if channelError.UsingKey == "" {
+		return
+	}
+	// Park the model that was throttled, not the whole account.
+	modelName := ""
+	if relayInfo != nil {
+		modelName = relayInfo.OriginModelName
+	}
+	// Park the mapped upstream model: its window is what the upstream
+	// throttled, and the cooldown check resolves through the same mapping.
+	if mappingAny, exists := common.GetContextKey(c, constant.ContextKeyChannelModelMapping); exists && mappingAny != nil {
+		if mapping, ok := mappingAny.(map[string]string); ok {
+			if mapped := mapping[modelName]; strings.TrimSpace(mapped) != "" {
+				modelName = mapped
+			}
+		}
+	}
+	seconds := parkSeconds(c)
+	channelID, usingKey := channelError.ChannelId, channelError.UsingKey
+	// Update in-memory cooldown synchronously for managed upstream accounts so an
+	// immediate retry skips the throttled account without a race window.
+	model.MarkMultiKeyCooldown(channelID, usingKey, seconds, modelName)
 }
 
 // RecordRelayErrorLog writes the error log of a failed relay request when

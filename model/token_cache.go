@@ -25,6 +25,28 @@ func (token Token) cacheMAC() (string, error) {
 	}{token, token.AutoGroups, token.CacheExpiresAt})
 }
 
+func moveTokenCache(oldKey, newKey string) {
+	if !common.RedisEnabled || common.RDB == nil || oldKey == "" || oldKey == newKey {
+		return
+	}
+	ctx := context.Background()
+	pairs := [][2]string{
+		{getTokenCacheKey(oldKey), getTokenCacheKey(newKey)},
+		{getTokenCacheFenceKey(oldKey), getTokenCacheFenceKey(newKey)},
+	}
+	for _, pair := range pairs {
+		exists, err := common.RDB.Exists(ctx, pair[1]).Result()
+		if err != nil {
+			continue
+		}
+		if exists > 0 {
+			_ = common.RDB.Del(ctx, pair[0]).Err()
+			continue
+		}
+		_ = common.RDB.Rename(ctx, pair[0], pair[1]).Err()
+	}
+}
+
 func getTokenCacheKey(key string) string {
 	return fmt.Sprintf("token:%s", common.GenerateHMAC(key))
 }

@@ -2,8 +2,9 @@ package model
 
 import (
 	"errors"
-	"fmt"
 	"maps"
+	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -13,16 +14,23 @@ import (
 )
 
 type TopUp struct {
-	Id              int     `json:"id"`
-	UserId          int     `json:"user_id" gorm:"index"`
-	Amount          int64   `json:"amount"`
-	Money           float64 `json:"money"`
-	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64   `json:"create_time"`
-	CompleteTime    int64   `json:"complete_time"`
-	Status          string  `json:"status"`
+	Id              int             `json:"id"`
+	UserId          int             `json:"user_id" gorm:"index"`
+	Amount          decimal.Decimal `json:"amount" gorm:"type:decimal(32,12)"`
+	Money           decimal.Decimal `json:"money" gorm:"type:decimal(32,12)"`
+	TradeNo         string          `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod   string          `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider string          `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime      int64           `json:"create_time"`
+	CompleteTime    int64           `json:"complete_time"`
+	Status          string          `json:"status"`
+	ReceiptImage    string          `json:"receipt_image" gorm:"type:varchar(255)"`
+	TransNo         string          `json:"trans_no" gorm:"type:varchar(64);index"`
+	Remark          string          `json:"remark" gorm:"type:varchar(500)"`
+	OperateExplain  string          `json:"operate_explain" gorm:"type:varchar(500)"`
+	OperateUserId   int             `json:"operate_user_id"`
+	Username        string          `json:"username,omitempty" gorm:"-"`
+	OperateUsername string          `json:"operate_username,omitempty" gorm:"-"`
 }
 
 const (
@@ -31,6 +39,7 @@ const (
 	PaymentMethodWaffo        = "waffo"
 	PaymentMethodWaffoPancake = "waffo_pancake"
 	PaymentMethodBalance      = "balance"
+	PaymentMethodOffline      = "offline"
 )
 
 const (
@@ -40,6 +49,7 @@ const (
 	PaymentProviderWaffo        = "waffo"
 	PaymentProviderWaffoPancake = "waffo_pancake"
 	PaymentProviderBalance      = "balance"
+	PaymentProviderOffline      = "offline"
 )
 
 var (
@@ -56,6 +66,16 @@ func (topUp *TopUp) Insert() error {
 	var err error
 	err = DB.Create(topUp).Error
 	return err
+}
+
+// QuotaFromYuan converts a yuan face into ledger units. 1 yuan = QuotaPerUnit.
+func QuotaFromYuan(amount decimal.Decimal) (int, error) {
+	if !amount.IsPositive() {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return common.WalletQuotaFromDecimalStrict(
+		amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+	)
 }
 
 func topUpQuotaMaxCurrent(creditedQuota int) (int, error) {
@@ -204,9 +224,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 			topUp.PaymentMethod = actualPaymentMethod
 		}
 		var quotaErr error
-		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
+		quotaToAdd, quotaErr = QuotaFromYuan(topUp.Amount)
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -228,8 +246,8 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
 
-	common.SysLog(common.LogText("Epay top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
-	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
+	common.SysLog(common.LogText("Epay top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%s", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money.String()))
+	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": topUp.Money.String()}), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
 	return false, nil
 }
 
@@ -267,9 +285,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 			return err
 		}
 
-		quota, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
+		quota, err = QuotaFromYuan(topUp.Amount)
 		if err != nil || quota <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -284,7 +300,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("stripe topup"))
 
-	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quota), "amount": topUp.Amount}), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
+	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quota), "amount": topUp.Amount.String()}), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
 
 	return nil
 }
@@ -360,6 +376,44 @@ func GetAllTopUps(pageInfo *common.PageInfo) (topups []*TopUp, total int64, err 
 	}
 
 	return topups, total, nil
+}
+
+// ListTopUps is the admin list filtered by payment method and status.
+// Empty method or status means that side is not filtered.
+func ListTopUps(method, status string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
+	return ListTopUpsFiltered(method, status, "", pageInfo)
+}
+
+// ListTopUpsFiltered filters top-up orders by payment method, status, and
+// optional keyword (matching trade_no, trans_no, numeric user_id, or username).
+func ListTopUpsFiltered(method, status, keyword string, pageInfo *common.PageInfo) (topups []*TopUp, total int64, err error) {
+	query := DB.Model(&TopUp{})
+	if method != "" {
+		query = query.Where("payment_method = ?", method)
+	}
+	if status != "" {
+		query = query.Where("status = ?", status)
+	}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		likePattern := "%" + escapeFinanceLike(kw) + "%"
+		userIDs := findUserIDsByUsernameLike(kw)
+		if uid, convErr := strconv.Atoi(kw); convErr == nil && uid > 0 {
+			if len(userIDs) > 0 {
+				query = query.Where("(user_id = ? OR user_id IN ? OR trade_no LIKE ? ESCAPE '!' OR trans_no LIKE ? ESCAPE '!')", uid, userIDs, likePattern, likePattern)
+			} else {
+				query = query.Where("(user_id = ? OR trade_no LIKE ? ESCAPE '!' OR trans_no LIKE ? ESCAPE '!')", uid, likePattern, likePattern)
+			}
+		} else if len(userIDs) > 0 {
+			query = query.Where("(user_id IN ? OR trade_no LIKE ? ESCAPE '!' OR trans_no LIKE ? ESCAPE '!')", userIDs, likePattern, likePattern)
+		} else {
+			query = query.Where("(trade_no LIKE ? ESCAPE '!' OR trans_no LIKE ? ESCAPE '!')", likePattern, likePattern)
+		}
+	}
+	if err = query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	err = query.Session(&gorm.Session{}).Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error
+	return topups, total, err
 }
 
 // searchTopUpCountHardLimit 搜索充值记录时 COUNT 的安全上限，
@@ -459,7 +513,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	var userId int
 	var quotaToAdd int
-	var payMoney float64
+	var payMoney decimal.Decimal
 	var paymentMethod string
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -478,19 +532,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
-		// 计算应充值额度：
-		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
-		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
+		// Amount 是元。分组倍率和折扣只写在 Money 上，入账按面额。
 		var quotaErr error
-		if topUp.PaymentProvider == PaymentProviderStripe {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		} else {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		}
+		quotaToAdd, quotaErr = QuotaFromYuan(topUp.Amount)
 		if quotaErr != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -519,7 +563,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	// 事务外记录日志，避免阻塞
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
-	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
+	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": payMoney.String()}), callerIp, paymentMethod, "admin")
 	return nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
@@ -556,8 +600,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return err
 		}
 
-		// Creem 直接使用 Amount 作为充值额度（整数）
-		quota, err = common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(topUp.Amount))
+		quota, err = QuotaFromYuan(topUp.Amount)
 		if err != nil || quota <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -589,7 +632,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("creem topup"))
 
-	RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Creem", "quota": quota, "amount": fmt.Sprintf("%.2f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
+	RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Creem", "quota": logger.FormatQuota(quota), "amount": topUp.Money.String()}), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
 
 	return nil
 }
@@ -625,9 +668,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return errors.New("invalid top-up order status")
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
+		quotaToAdd, err = QuotaFromYuan(topUp.Amount)
 		if err != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -648,7 +689,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo topup"))
 
 	if quotaToAdd > 0 {
-		RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
+		RecordTopupLog(topUp.UserId, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo", "quota": logger.FormatQuota(quotaToAdd), "amount": topUp.Money.String()}), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
 	}
 
 	return nil
@@ -685,9 +726,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return errors.New("invalid top-up order status")
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
+		quotaToAdd, err = QuotaFromYuan(topUp.Amount)
 		if err != nil || quotaToAdd <= 0 {
 			return ErrInvalidTopUpQuota
 		}
@@ -708,8 +747,47 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo pancake topup"))
 
 	if quotaToAdd > 0 {
-		RecordLog(topUp.UserId, LogTypeTopup, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}))
+		RecordLog(topUp.UserId, LogTypeTopup, common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": topUp.Money.String()}))
 	}
 
 	return nil
+}
+
+func OfflineTransNoUsed(transNo string) (bool, error) {
+	var count int64
+	err := DB.Model(&TopUp{}).
+		Where("payment_method = ? AND trans_no = ? AND status IN ?", PaymentMethodOffline, transNo, []string{common.TopUpStatusPending, common.TopUpStatusSuccess}).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func RejectOfflineTopUp(tradeNo, explain string, operatorId int) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		topUp := &TopUp{}
+		if err := lockForUpdate(tx).Where("trade_no = ?", tradeNo).First(topUp).Error; err != nil {
+			return errors.New("充值订单不存在")
+		}
+		if topUp.PaymentMethod != PaymentMethodOffline {
+			return errors.New("不是线下收款订单")
+		}
+		if topUp.Status != common.TopUpStatusPending {
+			return errors.New("订单不是待审核")
+		}
+		topUp.Status = common.TopUpStatusFailed
+		topUp.CompleteTime = common.GetTimestamp()
+		topUp.OperateExplain = explain
+		topUp.OperateUserId = operatorId
+		return tx.Save(topUp).Error
+	})
+}
+
+func DeleteTopUpByTradeNo(tradeNo string) error {
+	return DB.Where("trade_no = ?", tradeNo).Delete(&TopUp{}).Error
+}
+
+func SetTopUpAudit(tradeNo, explain string, operatorId int) error {
+	return DB.Model(&TopUp{}).Where("trade_no = ?", tradeNo).Updates(map[string]any{
+		"operate_explain": explain,
+		"operate_user_id": operatorId,
+	}).Error
 }

@@ -143,6 +143,8 @@ export interface ManageUserQuotaPayload {
   action: 'add_quota'
   mode: QuotaAdjustMode
   value: number
+  reason: string
+  request_id?: string
 }
 
 // ============================================================================

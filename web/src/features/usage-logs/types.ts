@@ -205,6 +205,8 @@ export interface LogOtherData {
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
     multi_key_index?: number
+    upstream_account_id?: number
+    upstream_account_label?: string
     use_channel?: number[]
     local_count_tokens?: boolean
     usage_billing_path?: UsageBillingPath | string

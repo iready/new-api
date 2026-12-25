@@ -65,6 +65,14 @@ func GetSubscriptionSelf(c *gin.Context) {
 	if err != nil {
 		activeSubscriptions = []model.SubscriptionSummary{}
 	}
+	if err := model.AttachSubscriptionWindows(activeSubscriptions); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.AttachSubscriptionWindows(allSubscriptions); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	common.ApiSuccess(c, gin.H{
 		"billing_preference": pref,
@@ -184,6 +192,10 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 		common.ApiErrorT(c, "Total quota cannot be negative")
 		return
 	}
+	if errMsg := subscriptionWindowLimitError(req.Plan); errMsg != "" {
+		common.ApiErrorT(c, errMsg)
+		return
+	}
 	req.Plan.UpgradeGroup = strings.TrimSpace(req.Plan.UpgradeGroup)
 	if req.Plan.UpgradeGroup != "" {
 		if _, ok := ratio_setting.GetGroupRatioCopy()[req.Plan.UpgradeGroup]; !ok {
@@ -258,6 +270,10 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		common.ApiErrorT(c, "Total quota cannot be negative")
 		return
 	}
+	if errMsg := subscriptionWindowLimitError(req.Plan); errMsg != "" {
+		common.ApiErrorT(c, errMsg)
+		return
+	}
 	req.Plan.UpgradeGroup = strings.TrimSpace(req.Plan.UpgradeGroup)
 	if req.Plan.UpgradeGroup != "" {
 		if _, ok := ratio_setting.GetGroupRatioCopy()[req.Plan.UpgradeGroup]; !ok {
@@ -299,6 +315,10 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 			"downgrade_group":            req.Plan.DowngradeGroup,
 			"quota_reset_period":         req.Plan.QuotaResetPeriod,
 			"quota_reset_custom_seconds": req.Plan.QuotaResetCustomSeconds,
+			"limit_tokens_5h":            req.Plan.LimitTokens5h,
+			"limit_requests_5h":          req.Plan.LimitRequests5h,
+			"limit_tokens_week":          req.Plan.LimitTokensWeek,
+			"limit_requests_week":        req.Plan.LimitRequestsWeek,
 			"updated_at":                 common.GetTimestamp(),
 		}
 		if req.Plan.AllowBalancePay != nil {
@@ -308,6 +328,16 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 			updateMap["allow_wallet_overflow"] = *req.Plan.AllowWalletOverflow
 		}
 		if err := tx.Model(&model.SubscriptionPlan{}).Where("id = ?", id).Updates(updateMap).Error; err != nil {
+			return err
+		}
+		// Window limits apply to every subscription of this plan, including ones already opened.
+		if err := tx.Model(&model.UserSubscription{}).Where("plan_id = ?", id).Updates(map[string]any{
+			"limit_tokens_5h":     req.Plan.LimitTokens5h,
+			"limit_requests_5h":   req.Plan.LimitRequests5h,
+			"limit_tokens_week":   req.Plan.LimitTokensWeek,
+			"limit_requests_week": req.Plan.LimitRequestsWeek,
+			"updated_at":          common.GetTimestamp(),
+		}).Error; err != nil {
 			return err
 		}
 		return nil
@@ -542,4 +572,11 @@ func AdminDeleteUserSubscription(c *gin.Context) {
 		return
 	}
 	subscriptionChangeSuccess(c, msg)
+}
+
+func subscriptionWindowLimitError(plan model.SubscriptionPlan) string {
+	if plan.LimitTokens5h < 0 || plan.LimitRequests5h < 0 || plan.LimitTokensWeek < 0 || plan.LimitRequestsWeek < 0 {
+		return "Window limit cannot be negative"
+	}
+	return ""
 }

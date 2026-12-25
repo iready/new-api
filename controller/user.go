@@ -1104,10 +1104,12 @@ func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, 
 }
 
 type ManageRequest struct {
-	Id     int    `json:"id"`
-	Action string `json:"action"`
-	Value  int    `json:"value"`
-	Mode   string `json:"mode"`
+	Id        int    `json:"id"`
+	Action    string `json:"action"`
+	Value     int    `json:"value"`
+	Mode      string `json:"mode"`
+	Reason    string `json:"reason"`
+	RequestId string `json:"request_id"`
 }
 
 // ManageUser Only admin user can do this
@@ -1258,6 +1260,105 @@ func ManageUser(c *gin.Context) {
 		"data":    clearUser,
 	})
 	return
+}
+
+type manageUsersBatchRequest struct {
+	IDs    []int  `json:"ids"`
+	Action string `json:"action"`
+}
+
+// ManageUsersBatch applies one status action to a set of users after a single
+// step-up proof bound to that exact set.
+func ManageUsersBatch(c *gin.Context) {
+	var req manageUsersBatchRequest
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	ids, ok := service.NormalizeAdminUserBatchIDs(req.IDs)
+	if !ok || (req.Action != "delete" && req.Action != "disable" && req.Action != "enable") {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+
+	var users []model.User
+	if err := model.DB.Unscoped().Where("id IN ?", ids).Find(&users).Error; err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if len(users) != len(ids) {
+		common.ApiErrorT(c, "User does not exist")
+		return
+	}
+	myRole := c.GetInt("role")
+	myID := c.GetInt("id")
+	for _, user := range users {
+		if !canManageTargetRole(myRole, user.Role) {
+			common.ApiErrorT(c, "No permission to access users of same or higher level")
+			return
+		}
+		if user.Role == common.RoleRootUser || user.Id == myID || user.DeletedAt.Valid {
+			common.ApiErrorT(c, "No permission to access users of same or higher level")
+			return
+		}
+	}
+
+	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserBatch, service.AdminUserBatchContext{
+		Action:  req.Action,
+		UserIDs: ids,
+	})
+	if authorization == nil {
+		return
+	}
+
+	for i := range users {
+		user := &users[i]
+		switch req.Action {
+		case "disable":
+			user.Status = common.UserStatusDisabled
+			if err := user.Update(false); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		case "enable":
+			user.Status = common.UserStatusEnabled
+			if err := user.Update(false); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		case "delete":
+			revoked, err := user.Delete()
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			if err := model.InvalidateUserTokensCache(user.Id); err != nil {
+				common.SysLog(fmt.Sprintf("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
+			}
+			recordManageAuditFor(c, user.Id, "user.manage", map[string]any{
+				"action":                req.Action,
+				"username":              user.Username,
+				"id":                    user.Id,
+				"verification_method":   authorization.Method,
+				"revoked_access_tokens": revoked,
+			})
+			continue
+		}
+		if err := model.InvalidateUserTokensCache(user.Id); err != nil {
+			common.SysLog(fmt.Sprintf("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
+		}
+		recordManageAuditFor(c, user.Id, "user.manage", map[string]any{
+			"action":              req.Action,
+			"username":            user.Username,
+			"id":                  user.Id,
+			"verification_method": authorization.Method,
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    gin.H{"count": len(users)},
+	})
 }
 
 type topUpRequest struct {

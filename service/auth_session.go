@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 )
 
 const RefreshCookieName = "new_api_refresh"
+const OriginRefreshCookieName = "new_api_origin_refresh"
+const ImpersonateHintCookieName = "new_api_impersonating"
 
 // SessionHintCookieName is the script-readable companion to RefreshCookieName.
 // See writeSessionHintCookie for why it exists and what it is not.
@@ -77,7 +80,19 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 		return nil, err
 	}
 	if activeCount >= int64(common.UserSessionActiveLimit) {
-		return nil, model.ErrUserSessionLimit
+		if common.UserSessionActiveLimit <= 0 {
+			return nil, model.ErrUserSessionLimit
+		}
+		if _, err := model.EvictOldestActiveUserSessions(userID, common.UserSessionActiveLimit-1, now, "session_limit_fifo"); err != nil {
+			return nil, err
+		}
+		remaining, err := model.CountActiveUserSessions(userID, now)
+		if err != nil {
+			return nil, err
+		}
+		if remaining >= int64(common.UserSessionActiveLimit) {
+			return nil, model.ErrUserSessionLimit
+		}
 	}
 	issuanceCount, err := model.CountUserSessionsCreatedSince(userID, now-common.UserSessionIssuanceWindowSeconds)
 	if err != nil {
@@ -323,6 +338,37 @@ func ListLoginSessions(userID int, currentSID string) ([]LoginSessionView, error
 }
 
 func WriteRefreshCookie(c *gin.Context, rawToken string) {
+	writeNamedRefreshCookie(c, RefreshCookieName, rawToken)
+}
+
+func WriteOriginRefreshCookie(c *gin.Context, rawToken string) {
+	writeNamedRefreshCookie(c, OriginRefreshCookieName, rawToken)
+}
+
+func ClearOriginRefreshCookie(c *gin.Context) {
+	clearNamedCookie(c, OriginRefreshCookieName, "/api/user/auth")
+}
+
+func WriteImpersonateHint(c *gin.Context, username string) {
+	expiresAt := time.Now().Add(LoginSessionTTL)
+	maxAge := max(int(time.Until(expiresAt)/time.Second), 1)
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     ImpersonateHintCookieName,
+		Value:    url.QueryEscape(truncateAuthMetadata(username, 64)),
+		Path:     "/",
+		MaxAge:   maxAge,
+		Expires:  expiresAt,
+		HttpOnly: false,
+		Secure:   common.SessionCookieSecure,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func ClearImpersonateHint(c *gin.Context) {
+	clearNamedCookie(c, ImpersonateHintCookieName, "/")
+}
+
+func writeNamedRefreshCookie(c *gin.Context, name, rawToken string) {
 	expiresAt := time.Now().Add(LoginSessionTTL)
 	if sid, _, ok := splitRefreshToken(rawToken); ok {
 		if session, err := model.GetUserSessionCached(sid); err == nil && session.ExpiresAt > time.Now().Unix() {
@@ -331,7 +377,7 @@ func WriteRefreshCookie(c *gin.Context, rawToken string) {
 	}
 	maxAge := max(int(time.Until(expiresAt)/time.Second), 1)
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     RefreshCookieName,
+		Name:     name,
 		Value:    rawToken,
 		Path:     "/api/user/auth",
 		MaxAge:   maxAge,
@@ -340,7 +386,22 @@ func WriteRefreshCookie(c *gin.Context, rawToken string) {
 		Secure:   common.SessionCookieSecure,
 		SameSite: http.SameSiteStrictMode,
 	})
-	writeSessionHintCookie(c, maxAge, expiresAt)
+	if name == RefreshCookieName {
+		writeSessionHintCookie(c, maxAge, expiresAt)
+	}
+}
+
+func clearNamedCookie(c *gin.Context, name, path string) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     path,
+		MaxAge:   -1,
+		Expires:  time.Unix(1, 0),
+		HttpOnly: name != ImpersonateHintCookieName,
+		Secure:   common.SessionCookieSecure,
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func ClearRefreshCookie(c *gin.Context) {

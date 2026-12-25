@@ -3,6 +3,9 @@ package pluginkit
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -242,6 +245,73 @@ export function run(ctx) {
 			assert.Equal(t, test.want, result)
 		})
 	}
+}
+
+func TestUtilsQoderAndTraeCryptoPrimitives(t *testing.T) {
+	t.Parallel()
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 1024)
+	require.NoError(t, err)
+	rsaPubDER, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+	require.NoError(t, err)
+	rsaPubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: rsaPubDER}))
+
+	engine, err := Compile(`
+export function testAll(ctx) {
+  const md5Hex = utils.md5("hello");
+  const md5B64 = utils.md5("hello", "base64");
+  const aesB64 = utils.aesCBCEncrypt('{"a":1}', "0123456789abcdef", "0123456789abcdef");
+  const rsaB64 = utils.rsaEncryptPKCS1v15("0123456789abcdef", ctx.rsaPubPEM);
+  const kp = utils.generateP256();
+  const sigB64 = utils.signES256("device-proof-payload", kp.privateKeyPEM);
+  let badAes = "";
+  try { utils.aesCBCEncrypt("hi", "short", "0123456789abcdef"); } catch (e) { badAes = e.message; }
+  let badES256 = "";
+  try { utils.signES256("hi", ctx.rsaPubPEM); } catch (e) { badES256 = e.message; }
+  return { md5Hex, md5B64, aesB64, rsaB64, publicKeyPEM: kp.publicKeyPEM, sigB64, badAes, badES256 };
+}`, Options{Key: "crypto-test", Version: "1"})
+	require.NoError(t, err)
+
+	raw, err := engine.Call(t.Context(), "testAll", map[string]any{"rsaPubPEM": rsaPubPEM})
+	require.NoError(t, err)
+	res, ok := raw.(map[string]any)
+	require.True(t, ok)
+
+	assert.Equal(t, "5d41402abc4b2a76b9719d911017c592", res["md5Hex"])
+	assert.Equal(t, "XUFAKrxLKna5cZ2REBfFkg==", res["md5B64"])
+
+	// Verify AES-128-CBC PKCS#7 encryption decrypts to original plaintext.
+	aesBytes, err := base64.StdEncoding.DecodeString(res["aesB64"].(string))
+	require.NoError(t, err)
+	block, err := aes.NewCipher([]byte("0123456789abcdef"))
+	require.NoError(t, err)
+	dec := make([]byte, len(aesBytes))
+	cipher.NewCBCDecrypter(block, []byte("0123456789abcdef")).CryptBlocks(dec, aesBytes)
+	pad := int(dec[len(dec)-1])
+	require.Greater(t, pad, 0)
+	require.LessOrEqual(t, pad, aes.BlockSize)
+	assert.Equal(t, `{"a":1}`, string(dec[:len(dec)-pad]))
+
+	// Verify RSA PKCS1v15 encryption decrypts to original plaintext.
+	rsaBytes, err := base64.StdEncoding.DecodeString(res["rsaB64"].(string))
+	require.NoError(t, err)
+	plain, err := rsa.DecryptPKCS1v15(rand.Reader, rsaKey, rsaBytes)
+	require.NoError(t, err)
+	assert.Equal(t, "0123456789abcdef", string(plain))
+
+	// Verify ES256 signature against generated P-256 public key.
+	pubBlock, _ := pem.Decode([]byte(res["publicKeyPEM"].(string)))
+	require.NotNil(t, pubBlock)
+	pubParsed, err := x509.ParsePKIXPublicKey(pubBlock.Bytes)
+	require.NoError(t, err)
+	ecPub, ok := pubParsed.(*ecdsa.PublicKey)
+	require.True(t, ok)
+	sigBytes, err := base64.StdEncoding.DecodeString(res["sigB64"].(string))
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("device-proof-payload"))
+	assert.True(t, ecdsa.VerifyASN1(ecPub, digest[:], sigBytes))
+
+	assert.Equal(t, "utils.aesCBCEncrypt key must be 16, 24 or 32 bytes", res["badAes"])
+	assert.Equal(t, "utils.signES256 requires an EC PRIVATE KEY or PRIVATE KEY PEM block", res["badES256"])
 }
 
 func TestEngineJSONCloneProducesIndependentNativeContainers(t *testing.T) {

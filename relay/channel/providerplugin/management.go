@@ -93,6 +93,19 @@ func FetchModelList(ctx context.Context, plugin *jsplugin.LoadedPlugin, info *re
 	var step jsplugin.ConvertedRequest
 	var state []byte
 	renewed := false
+	// A plugin whose vendor model list needs more than the route's GET builds
+	// the first request itself; the reply still goes through convertResponse.
+	if plugin.HasProviderHook("buildModelListRequest") {
+		hookCtx := jsplugin.CredentialContext{BaseURL: info.ChannelBaseUrl, Config: a.config}
+		if a.credential != nil {
+			hookCtx.Credential = a.credential.Data
+		}
+		built, err := plugin.CallBuildModelListRequest(ctx, hookCtx)
+		if err != nil {
+			return nil, err
+		}
+		step = built
+	}
 	for followUps := 0; ; {
 		a.useTarget(step.Path, step.URL)
 		requestURL, header, err := a.Adaptor.BuildModelListRequest(info)

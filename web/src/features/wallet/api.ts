@@ -246,3 +246,25 @@ export async function completeOrder(
   const res = await api.post('/api/user/topup/complete', request)
   return res.data
 }
+
+export async function submitOfflineTopUp(form: FormData): Promise<ApiResponse> {
+  const res = await api.post('/api/user/topup/offline', form)
+  return res.data
+}
+
+export async function auditOfflineTopUp(request: {
+  trade_no: string
+  pass: boolean
+  explain: string
+}): Promise<ApiResponse> {
+  const res = await api.post('/api/user/topup/offline/audit', request)
+  return res.data
+}
+
+export async function fetchOfflineReceipt(tradeNo: string): Promise<Blob> {
+  const res = await api.get('/api/user/topup/offline/receipt', {
+    params: { trade_no: tradeNo },
+    responseType: 'blob',
+  })
+  return res.data
+}

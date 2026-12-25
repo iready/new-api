@@ -333,11 +333,32 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 
 	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
 
-	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
-	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
+	// A channel whose every bound account is parked must not kill the
+	// request: fall through to the next channel, the same way the
+	// distributor does for the first selection.
+	var newAPIError *types.NewAPIError
+	for attempt := 0; ; attempt++ {
+		newAPIError = middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
+		if newAPIError == nil || !middleware.ChannelFallthroughable(newAPIError) || attempt >= 8 {
+			break
+		}
+		inner := &service.RetryParam{
+			Ctx:         retryParam.Ctx,
+			TokenGroup:  retryParam.TokenGroup,
+			ModelName:   retryParam.ModelName,
+			RequestPath: retryParam.RequestPath,
+			Retry:       common.GetPointer(retryParam.GetRetry() + attempt + 1),
+		}
+		next, nextGroup, selectErr := service.CacheGetRandomSatisfiedChannel(inner)
+		if selectErr != nil || next == nil || next.Id == channel.Id {
+			break
+		}
+		channel, selectGroup = next, nextGroup
+	}
 	if newAPIError != nil {
 		return nil, newAPIError
 	}
+	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
 	return channel, nil
 }
 

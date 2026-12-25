@@ -221,6 +221,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAdminUserCreate:       "user:write",
 	VerificationScopeAdminUserUpdate:       "user:write",
 	VerificationScopeAdminUserDelete:       "user:write",
+	VerificationScopeAdminUserBatch:        "user:write",
 	VerificationScopeAdminUserManage:       "user:write",
 	VerificationScopeAdminUserPasskeyReset: "user:write",
 	VerificationScopeAdminUserTwoFADisable: "user:write",

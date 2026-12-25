@@ -27,7 +27,9 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   getUserBillingHistory,
   getAllBillingHistory,
+  auditOfflineTopUp,
   completeOrder,
+  fetchOfflineReceipt,
   isApiSuccess,
 } from '../api'
 import type { TopupRecord } from '../types'
@@ -122,6 +124,51 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     [isAdmin, fetchBillingHistory]
   )
 
+  const handleAuditOffline = useCallback(
+    async (tradeNo: string, pass: boolean, explain: string) => {
+      if (!isAdmin) {
+        toast.error(i18next.t('Admin access required'))
+        return false
+      }
+      setCompleting(true)
+      try {
+        const response = await auditOfflineTopUp({
+          trade_no: tradeNo,
+          pass,
+          explain,
+        })
+        if (isApiSuccess(response)) {
+          toast.success(
+            pass
+              ? i18next.t('Offline topup approved')
+              : i18next.t('Offline topup rejected')
+          )
+          await fetchBillingHistory()
+          return true
+        }
+        handleServerError(response, i18next.t('Failed to review offline topup'))
+        return false
+      } catch (error) {
+        handleServerError(error, i18next.t('Failed to review offline topup'))
+        return false
+      } finally {
+        setCompleting(false)
+      }
+    },
+    [isAdmin, fetchBillingHistory]
+  )
+
+  const openReceipt = useCallback(async (tradeNo: string) => {
+    try {
+      const blob = await fetchOfflineReceipt(tradeNo)
+      const url = URL.createObjectURL(blob)
+      window.open(url, '_blank', 'noopener')
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch (error) {
+      handleServerError(error, i18next.t('Failed to load receipt'))
+    }
+  }, [])
+
   /**
    * Change page
    */
@@ -166,6 +213,8 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
+    handleAuditOffline,
+    openReceipt,
     refresh: fetchBillingHistory,
   }
 }

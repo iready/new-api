@@ -113,7 +113,7 @@ func SubscriptionRequestCreemPay(c *gin.Context) {
 	product := &CreemProduct{
 		ProductId: plan.CreemProductId,
 		Name:      plan.Title,
-		Price:     plan.PriceAmount,
+		Price:     operation_setting.PlanPayAmount(plan.PriceAmount).InexactFloat64(),
 		Currency:  currency,
 		Quota:     0,
 	}

@@ -126,10 +126,18 @@ func TestCreateLoginSessionEnforcesActiveLimitAcrossAuthVersions(t *testing.T) {
 	require.NoError(t, err, "49 active sessions must allow creation of the 50th")
 
 	_, err = CreateLoginSession(user.Id, "password", "127.0.0.1", "test-agent")
-	assert.ErrorIs(t, err, model.ErrUserSessionLimit)
-	var count int64
-	require.NoError(t, model.DB.Model(&model.UserSession{}).Count(&count).Error)
-	assert.Equal(t, int64(50), count)
+	require.NoError(t, err, "51st login must evict the least-recently-active session (FIFO) instead of locking out")
+	var totalCount, activeCount int64
+	require.NoError(t, model.DB.Model(&model.UserSession{}).Count(&totalCount).Error)
+	require.NoError(t, model.DB.Model(&model.UserSession{}).
+		Where("user_id = ? AND status = ? AND expires_at > ?", user.Id, model.UserSessionStatusActive, now).
+		Count(&activeCount).Error)
+	assert.Equal(t, int64(51), totalCount)
+	assert.Equal(t, int64(50), activeCount)
+	var oldest model.UserSession
+	require.NoError(t, model.DB.Where("sid = ?", "active-limit-48").First(&oldest).Error)
+	assert.Equal(t, model.UserSessionStatusRevoked, oldest.Status)
+	assert.Equal(t, "session_limit_fifo", oldest.RevokedReason)
 }
 
 func TestCreateLoginSessionEnforcesIssuanceLimitAcrossAllStatuses(t *testing.T) {

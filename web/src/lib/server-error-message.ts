@@ -214,6 +214,11 @@ export function getServerErrorMessage(
       : messageText(source.error)
     const message =
       getServerMessage(source) || detail || messageText(source.title)
+    // Old payment endpoints put the reason in data and the word "error" in message.
+    if (message === 'error') {
+      const reason = messageText(source.data)
+      if (reason) return translateServerText(i18next.t, reason)
+    }
     if (message) return message
   }
   const status = getServerErrorStatus(value)

@@ -16,7 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Code, ListPlus, Plus, Table, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  ArrowRight,
+  Code,
+  ListPlus,
+  Plus,
+  Table,
+  Trash2,
+} from 'lucide-react'
 import {
   useEffect,
   useEffectEvent,
@@ -59,6 +68,10 @@ type ModelMappingEditorProps = {
   disabled?: boolean
   sourceModelOptions?: string[]
   targetModelOptions?: string[]
+  /** Actual models supported by the upstream channel, used to warn about reversed mappings. */
+  upstreamModels?: string[]
+  /** Optional callback fired after user clicks the one-click reversed-mapping fix. */
+  onSwappedModels?: (newSourceModels: string[]) => void
   /** Shows the batch button; the caller owns the batch dialog. */
   onBatchAdd?: () => void
   /**
@@ -310,6 +323,47 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     commit()
   }
 
+  const handleSwapRow = (id: string) => {
+    const target = rows.find((row) => row.id === id)
+    if (!target) return
+    const nextRows = rows.map((row) =>
+      row.id === id ? { ...row, from: row.to, to: row.from } : row
+    )
+    syncRows(nextRows)
+    const newFrom = target.to.trim()
+    if (newFrom) props.onSwappedModels?.([newFrom])
+    commit()
+  }
+
+  const upstreamSet = useMemo(() => {
+    if (!props.upstreamModels || props.upstreamModels.length === 0) return null
+    return new Set(props.upstreamModels.map((m) => m.trim()).filter(Boolean))
+  }, [props.upstreamModels])
+
+  const suspectedReversedRows = useMemo(() => {
+    if (!upstreamSet) return []
+    return rows.filter((row) => {
+      const from = row.from.trim()
+      const to = row.to.trim()
+      if (!from || !to || from === to) return false
+      return upstreamSet.has(from) && !upstreamSet.has(to)
+    })
+  }, [rows, upstreamSet])
+
+  const handleSwapAllReversed = () => {
+    if (suspectedReversedRows.length === 0) return
+    const reversedIds = new Set(suspectedReversedRows.map((row) => row.id))
+    const newSources: string[] = []
+    const nextRows = rows.map((row) => {
+      if (!reversedIds.has(row.id)) return row
+      if (row.to.trim()) newSources.push(row.to.trim())
+      return { ...row, from: row.to, to: row.from }
+    })
+    syncRows(nextRows)
+    if (newSources.length > 0) props.onSwappedModels?.(newSources)
+    commit()
+  }
+
   const handleRowChange = (
     id: string,
     field: MappingField,
@@ -459,55 +513,107 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
                   )}
                 </div>
               )}
-              <div className='grid grid-cols-[1fr_1fr_auto] gap-2 text-sm font-medium'>
+              <div className='grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2 text-sm font-medium'>
                 <div>{t('Request Model Name')}</div>
+                <div className='w-10 text-center' aria-hidden='true' />
                 <div>{t('Upstream Model Name')}</div>
-                <div className='w-10' />
+                <div className='w-9' />
               </div>
-              {visibleRows.map((row) => (
-                <div
-                  key={row.id}
-                  className='grid grid-cols-[1fr_1fr_auto] gap-2'
-                >
-                  <ComboboxInput
-                    id={rowInputId(row.id, 'from')}
-                    options={sourceOptions}
-                    value={row.from}
-                    onValueChange={(value) =>
-                      handleRowChange(row.id, 'from', value)
-                    }
-                    placeholder='gpt-3.5-turbo'
-                    emptyText='No matching items'
-                    allowCustomValue
-                    disabled={props.disabled}
-                    aria-label={t('Request Model Name')}
-                  />
-                  <ComboboxInput
-                    id={rowInputId(row.id, 'to')}
-                    options={targetOptions}
-                    value={row.to}
-                    onValueChange={(value) =>
-                      handleRowChange(row.id, 'to', value)
-                    }
-                    placeholder='gpt-3.5-turbo-0125'
-                    emptyText='No matching items'
-                    allowCustomValue
-                    disabled={props.disabled}
-                    aria-label={t('Upstream Model Name')}
-                  />
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    onClick={() => handleDeleteRow(row.id)}
-                    disabled={props.disabled}
-                    className='h-10 w-10'
-                    aria-label={t('Delete mapping')}
+              {visibleRows.map((row) => {
+                const isReversed = suspectedReversedRows.some(
+                  (candidate) => candidate.id === row.id
+                )
+                return (
+                  <div
+                    key={row.id}
+                    className='grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2'
                   >
-                    <Trash2 className='h-4 w-4' aria-hidden='true' />
-                  </Button>
-                </div>
-              ))}
+                    <ComboboxInput
+                      id={rowInputId(row.id, 'from')}
+                      options={sourceOptions}
+                      value={row.from}
+                      onValueChange={(value) =>
+                        handleRowChange(row.id, 'from', value)
+                      }
+                      placeholder='deepseek-v4.1-flash'
+                      emptyText='No matching items'
+                      allowCustomValue
+                      disabled={props.disabled}
+                      aria-label={t('Request Model Name')}
+                    />
+                    <div className='flex w-10 items-center justify-center'>
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        size='icon'
+                        onClick={() => handleSwapRow(row.id)}
+                        disabled={props.disabled}
+                        title={t('Swap direction')}
+                        aria-label={t('Swap direction')}
+                        className={
+                          isReversed
+                            ? 'h-8 w-8 text-amber-600 hover:bg-amber-500/15 hover:text-amber-700 dark:text-amber-400'
+                            : 'text-muted-foreground h-8 w-8'
+                        }
+                      >
+                        <ArrowLeftRight className='h-3.5 w-3.5' aria-hidden='true' />
+                      </Button>
+                    </div>
+                    <ComboboxInput
+                      id={rowInputId(row.id, 'to')}
+                      options={targetOptions}
+                      value={row.to}
+                      onValueChange={(value) =>
+                        handleRowChange(row.id, 'to', value)
+                      }
+                      placeholder='hy4flash-free'
+                      emptyText='No matching items'
+                      allowCustomValue
+                      disabled={props.disabled}
+                      aria-label={t('Upstream Model Name')}
+                    />
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='icon'
+                      onClick={() => handleDeleteRow(row.id)}
+                      disabled={props.disabled}
+                      className='h-9 w-9'
+                      aria-label={t('Delete mapping')}
+                    >
+                      <Trash2 className='h-4 w-4' aria-hidden='true' />
+                    </Button>
+                  </div>
+                )
+              })}
+              {suspectedReversedRows.length > 0 && (
+                <Alert className='border-amber-300/70 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100'>
+                  <AlertTriangle className='h-4 w-4 text-amber-600 dark:text-amber-400' />
+                  <AlertDescription className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
+                    <span className='text-xs'>
+                      {t(
+                        'Mapping direction may be reversed: {{pairs}}. Left should be the model users call; right should be the upstream model.',
+                        {
+                          pairs: suspectedReversedRows
+                            .map((r) => `${r.from} → ${r.to}`)
+                            .join(', '),
+                        }
+                      )}
+                    </span>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={handleSwapAllReversed}
+                      disabled={props.disabled}
+                      className='shrink-0 border-amber-400/60 bg-background/70 text-xs'
+                    >
+                      <ArrowLeftRight className='mr-1 h-3.5 w-3.5' aria-hidden='true' />
+                      {t('Swap & fix')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
               {visibleRows.length === 0 && (
                 <p className='text-muted-foreground py-3 text-center text-sm'>
                   {t('No matching items')}
@@ -515,10 +621,17 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               )}
             </div>
           ) : (
-            <div className='text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-sm'>
-              {t(
-                'No model mappings configured. Click "Add Mapping" to get started.'
-              )}
+            <div className='text-muted-foreground flex h-24 flex-col items-center justify-center gap-1 rounded-md border border-dashed text-sm'>
+              <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                <span>{t('Request Model Name')}</span>
+                <ArrowRight className='h-3 w-3' aria-hidden='true' />
+                <span>{t('Upstream Model Name')}</span>
+              </span>
+              <span>
+                {t(
+                  'No model mappings configured. Click "Add Mapping" to get started.'
+                )}
+              </span>
             </div>
           )}
           <Button

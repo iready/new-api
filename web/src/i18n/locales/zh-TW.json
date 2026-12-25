@@ -2987,7 +2987,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "相關項目",
     "footer.defaultCopyright": "版權所有。",
-    "footer.new\u0061pi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
+    "footer.newapi.projectAttributionSuffix": "版權所有，由項目貢獻者設計與開發。",
     "For a stronger password": "讓密碼更強",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "進階自訂渠道僅對 /v1/responses 且不做協定轉換的路由生效。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "對於 2025 年 5 月 10 日之後新增的渠道，在部署時無需從模型名稱中移除 \".\"",
@@ -7833,6 +7833,22 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Usage Report": "用量報告",
+    "API Key Usage Report": "API Key 用量報告",
+    "Token consumption and converted cost per API key.": "每個 API Key 的 Token 消耗與折算金額。",
+    "Model Usage Report": "模型用量報告",
+    "Request count, token breakdown, cache hit rate, and cost by model.": "依模型統計請求數、Token 明細、快取命中率與費用。",
+    "Channel Usage Report": "渠道用量報告",
+    "Token usage, cache hit rate, and cost across upstream channels.": "依上游渠道統計 Token 消耗、快取命中率與費用。",
+    "Cache Hit Rate": "快取命中率",
+    "Failed to load usage report": "載入用量報告失敗",
+    "Cache Tokens": "快取 Tokens",
+    "Metric summary": "統計計數",
+    "Converted cost": "折算費用",
+    "Prompt tokens total": "輸入 Token 數",
+    "Completion tokens total": "輸出 Token 數",
+    "Cache read tokens": "快取讀取",
+    "Cache hit ratio": "命中率"
   }
 }

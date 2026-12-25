@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import { type Table } from '@tanstack/react-table'
-import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
+import { Power, PowerOff, SlidersHorizontal, Tag, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -47,6 +47,7 @@ import {
   handleBatchSetTag,
 } from '../lib'
 import type { Channel } from '../types'
+import { ChannelBatchSyncDialog } from './dialogs/channel-batch-sync-dialog'
 
 interface DataTableBulkActionsProps<TData> {
   table: Table<TData>
@@ -58,6 +59,7 @@ export function DataTableBulkActions<TData>({
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [showTagDialog, setShowTagDialog] = useState(false)
+  const [showBatchSyncDialog, setShowBatchSyncDialog] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [tagValue, setTagValue] = useState('')
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -68,15 +70,11 @@ export function DataTableBulkActions<TData>({
   )
 
   const selectedRows = table.getFilteredSelectedRowModel().rows
-  const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
-    const id = (row.original as Channel).id
-
-    if (typeof id === 'number') {
-      ids.push(id)
-    }
-
-    return ids
-  }, [])
+  const selectedTargets = selectedRows
+    .map((row) => row.original as Channel)
+    .filter((ch): ch is Channel => typeof ch.id === 'number')
+    .map((ch) => ({ id: ch.id, name: ch.name || `#${ch.id}` }))
+  const selectedIds = selectedTargets.map((item) => item.id)
 
   const handleClearSelection = () => {
     table.resetRowSelection()
@@ -156,6 +154,27 @@ export function DataTableBulkActions<TData>({
             render={
               <Button
                 variant='outline'
+                size='sm'
+                onClick={() => setShowBatchSyncDialog(true)}
+                className='h-8 gap-1.5 px-2.5 text-xs'
+                aria-label={t('Batch sync config')}
+                title={t('Batch sync config')}
+              />
+            }
+          >
+            <SlidersHorizontal className='size-3.5' />
+            <span>{t('Batch sync config')}</span>
+          </TooltipTrigger>
+          <TooltipContent>
+            <p>{t('Sync models, mapping, groups, priority or overrides to selected channels')}</p>
+          </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='outline'
                 size='icon'
                 onClick={() => setShowTagDialog(true)}
                 className='size-8'
@@ -210,6 +229,14 @@ export function DataTableBulkActions<TData>({
           </TooltipContent>
         </Tooltip>
       </BulkActionsToolbar>
+
+      {/* Batch Sync Config Dialog */}
+      <ChannelBatchSyncDialog
+        open={showBatchSyncDialog}
+        onOpenChange={setShowBatchSyncDialog}
+        targets={selectedTargets}
+        onSuccess={handleClearSelection}
+      />
 
       {/* Set Tag Dialog */}
       <Dialog

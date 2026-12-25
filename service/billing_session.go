@@ -1,15 +1,18 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/kjbill"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -49,6 +52,9 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	defer s.mu.Unlock()
 	if s.settled {
 		return nil
+	}
+	if k, ok := s.funding.(*kjFunding); ok {
+		return s.settleKJLocked(k, actualQuota)
 	}
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
@@ -140,6 +146,9 @@ func (s *BillingSession) needsRefundLocked() bool {
 		// fundingSettled 时资金来源已提交结算，不能再退预扣费
 		return false
 	}
+	if k, ok := s.funding.(*kjFunding); ok && k.held {
+		return true
+	}
 	if s.tokenConsumed > 0 {
 		return true
 	}
@@ -167,6 +176,9 @@ func (s *BillingSession) ReserveBeforeSubmit(targetQuota int) error {
 func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if k, ok := s.funding.(*kjFunding); ok {
+		return s.reserveKJLocked(k, targetQuota)
+	}
 
 	if s.relayInfo != nil {
 		_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
@@ -245,6 +257,38 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 				errors.New(i18n.T(c, i18n.MsgQuotaUserInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota)})),
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
+		var windowErr *model.SubscriptionWindowError
+		if errors.As(err, &windowErr) {
+			now := model.GetDBTimestamp()
+			if windowErr.RetryAt > now {
+				c.Header("Retry-After", strconv.FormatInt(windowErr.RetryAt-now, 10))
+			}
+			meta, _ := json.Marshal(map[string]any{
+				"window":   windowErr.Window,
+				"metric":   windowErr.Metric,
+				"retry_at": windowErr.RetryAt,
+			})
+			windowKey := i18n.MsgQuotaWindowRolling5h
+			if windowErr.Window == "calendar_week" {
+				windowKey = i18n.MsgQuotaWindowCalendarWeek
+			}
+			metricKey := i18n.MsgQuotaMetricTokens
+			if windowErr.Metric == "requests" {
+				metricKey = i18n.MsgQuotaMetricRequests
+			}
+			apiErr := types.NewErrorWithStatusCode(
+				errors.New(i18n.T(c, i18n.MsgQuotaSubscriptionWindow, map[string]any{
+					"Window": i18n.T(c, windowKey),
+					"Metric": i18n.T(c, metricKey),
+				})),
+				types.ErrorCodeSubscriptionWindowLimit,
+				http.StatusTooManyRequests,
+				types.ErrOptionWithSkipRetry(),
+				types.ErrOptionWithNoRecordErrorLog(),
+			)
+			apiErr.Metadata = meta
+			return apiErr
 		}
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "no active subscription") || strings.Contains(errMsg, "subscription quota insufficient") {
@@ -327,6 +371,9 @@ func (s *BillingSession) reserveToken(delta int) error {
 
 // shouldTrust 统一信任额度检查，适用于钱包和订阅。
 func (s *BillingSession) shouldTrust(c *gin.Context) bool {
+	if kjbill.Enabled() {
+		return false
+	}
 	// 异步任务（ForcePreConsume=true）必须预扣全额，不允许信任旁路
 	if s.relayInfo.ForcePreConsume {
 		return false
@@ -389,6 +436,9 @@ func (s *BillingSession) syncRelayInfo() {
 func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int) (*BillingSession, *types.NewAPIError) {
 	if relayInfo == nil {
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+	if kjbill.Enabled() {
+		return newKJSession(relayInfo, preConsumedQuota)
 	}
 
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)

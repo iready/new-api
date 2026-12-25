@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import { formatLocalCurrencyAmount, getCurrencyDisplay } from '@/lib/currency'
+
 import { DEFAULT_DISCOUNT_RATE } from '../constants'
 
 // ============================================================================
@@ -52,15 +54,27 @@ export function formatQuotaShort(quota: number): string {
  * Format currency amount that is already in local currency.
  * This is used for payment amounts that have been calculated via priceRatio.
  */
+const YUAN_TEXT = /^-?\d+(\.\d+)?$/
+
+/** Show a yuan amount with up to 12 decimal places, without rounding through float. */
+export function formatYuanText(amount: number | string): string {
+  const text = String(amount).trim()
+  if (!YUAN_TEXT.test(text)) return '-'
+  const negative = text.startsWith('-')
+  const [whole, frac = ''] = text.replace('-', '').split('.')
+  const digits = frac.slice(0, 12).replace(/0+$/, '')
+  const shown = digits ? `${whole}.${digits}` : whole
+  const { meta } = getCurrencyDisplay()
+  const symbol = meta.kind === 'currency' || meta.kind === 'custom' ? meta.symbol : ''
+  return `${negative ? '-' : ''}${symbol}${shown}`
+}
+
 export function formatCurrency(amount: number | string): string {
   const numeric =
     typeof amount === 'number' ? amount : Number.parseFloat(String(amount))
   if (!Number.isFinite(numeric)) return '-'
 
-  return new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Math.abs(numeric) >= 1 ? 2 : 4,
-  }).format(numeric)
+  return formatLocalCurrencyAmount(numeric, { abbreviate: false })
 }
 
 /**

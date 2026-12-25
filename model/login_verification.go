@@ -54,6 +54,7 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		return ErrUserSessionInvalid
 	}
 	cacheDeadline := userSessionCacheDeadline()
+	var evictedSessions []UserSession
 	_, err := ConsumeAuthFlowWithAction(token, AuthFlowMatch{
 		Purpose: AuthFlowPurposeLoginVerification, UserId: session.UserID,
 	}, func(tx *gorm.DB, flow *AuthFlow) error {
@@ -72,19 +73,55 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).Count(&activeCount).Error; err != nil {
 			return err
 		}
-		if activeCount >= int64(common.UserSessionActiveLimit) {
-			return ErrUserSessionLimit
-		}
 		if err := tx.Model(&UserSession{}).Where("user_id = ? AND created_at > ?", session.UserID, now-common.UserSessionIssuanceWindowSeconds).Count(&issuanceCount).Error; err != nil {
 			return err
 		}
 		if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
 			return ErrUserSessionIssuanceLimit
 		}
+		if activeCount >= int64(common.UserSessionActiveLimit) {
+			if common.UserSessionActiveLimit <= 0 {
+				return ErrUserSessionLimit
+			}
+			excess := int(activeCount) - (common.UserSessionActiveLimit - 1)
+			var oldest []UserSession
+			if err := tx.Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).
+				Order("last_active_at ASC, created_at ASC, sid ASC").
+				Limit(excess).
+				Find(&oldest).Error; err != nil {
+				return err
+			}
+			if len(oldest) > 0 {
+				sids := make([]string, 0, len(oldest))
+				for i := range oldest {
+					sids = append(sids, oldest[i].SID)
+				}
+				if err := tx.Model(&UserSession{}).
+					Where("user_id = ? AND sid IN ? AND status = ?", session.UserID, sids, UserSessionStatusActive).
+					Updates(map[string]any{
+						"status":         UserSessionStatusRevoked,
+						"revoked_at":     now,
+						"revoked_reason": "session_limit_fifo",
+					}).Error; err != nil {
+					return err
+				}
+				for i := range oldest {
+					oldest[i].Status = UserSessionStatusRevoked
+					oldest[i].RevokedAt = now
+					oldest[i].RevokedReason = "session_limit_fifo"
+				}
+				evictedSessions = append(evictedSessions, oldest...)
+			}
+		}
 		return createUserSessionWithTx(tx, session)
 	})
 	if err != nil {
 		return err
+	}
+	for i := range evictedSessions {
+		if err := writeUserSessionCache(evictedSessions[i].cacheEntry(), time.Time{}); err != nil {
+			common.SysLog(common.LogText("failed to finalize evicted user session tombstone: %s", err.Error()))
+		}
 	}
 	return publishCreatedUserSession(session, cacheDeadline)
 }

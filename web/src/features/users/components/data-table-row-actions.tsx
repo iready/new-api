@@ -28,6 +28,7 @@ import {
   ShieldAlert,
   Link2,
   CreditCard,
+  Landmark,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -48,10 +49,13 @@ import {
 } from '@/components/ui/tooltip'
 import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
+import { OfflineTopUpDialog } from '@/features/wallet/components/dialogs/offline-topup-dialog'
+import { getCookie } from '@/lib/cookies'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
-import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
+import { impersonateUser, manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
 import {
   USER_STATUS,
   USER_ROLE,
@@ -88,6 +92,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [resetTwoFAOpen, setResetTwoFAOpen] = useState(false)
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false)
   const [subscriptionsDialogOpen, setSubscriptionsDialogOpen] = useState(false)
+  const [offlineOpen, setOfflineOpen] = useState(false)
+  const [switchOpen, setSwitchOpen] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const me = useAuthStore((state) => state.auth.user)
 
   const handleEdit = () => {
     setCurrentRow(user)
@@ -184,9 +192,28 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     }
   }
 
+  const handleSwitch = async () => {
+    setSwitching(true)
+    try {
+      await impersonateUser(user.id)
+      window.location.reload()
+    } catch (error) {
+      handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
+      setSwitching(false)
+      setSwitchOpen(false)
+    }
+  }
+
   const isDisabled = user.status === USER_STATUS.DISABLED
   const isAdmin = user.role >= USER_ROLE.ADMIN
   const isRoot = user.role === USER_ROLE.ROOT
+  const canSwitch =
+    !!me &&
+    !getCookie('new_api_impersonating') &&
+    me.id !== user.id &&
+    me.role > user.role &&
+    user.status === USER_STATUS.ENABLED &&
+    !isUserDeleted(user)
 
   if (isUserDeleted(user)) {
     return null
@@ -209,6 +236,12 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </TooltipTrigger>
         <TooltipContent>{t('Edit')}</TooltipContent>
       </Tooltip>
+
+      {canSwitch ? (
+        <Button variant='ghost' size='sm' onClick={() => setSwitchOpen(true)}>
+          {t('Switch to user')}
+        </Button>
+      ) : null}
 
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
@@ -250,6 +283,20 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuShortcut>
           </DropdownMenuItem>
         )}
+
+        {user.status === USER_STATUS.ENABLED ? (
+          <DropdownMenuItem
+            onSelect={(event) => {
+              event.preventDefault()
+              setOfflineOpen(true)
+            }}
+          >
+            {t('Record offline transfer')}
+            <DropdownMenuShortcut>
+              <Landmark size={16} />
+            </DropdownMenuShortcut>
+          </DropdownMenuItem>
+        ) : null}
 
         <DropdownMenuItem
           onSelect={(event) => {
@@ -318,6 +365,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       </DataTableRowActionMenu>
 
       <ConfirmDialog
+        open={switchOpen}
+        onOpenChange={setSwitchOpen}
+        title={t('Switch to user')}
+        desc={t(
+          'Switch to this user? You will temporarily operate as {{username}}.',
+          { username: user.username }
+        )}
+        confirmText={t('Switch to user')}
+        isLoading={switching}
+        handleConfirm={handleSwitch}
+      />
+
+      <ConfirmDialog
         open={resetPasskeyOpen && !verificationActive}
         onOpenChange={setResetPasskeyOpen}
         title={t('Reset Passkey')}
@@ -346,6 +406,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         onOpenChange={setBindingDialogOpen}
         userId={user.id}
         onUnbindSuccess={triggerRefresh}
+      />
+
+      <OfflineTopUpDialog
+        open={offlineOpen}
+        onOpenChange={setOfflineOpen}
+        userId={user.id}
+        username={user.username}
       />
 
       <UserSubscriptionsDialog

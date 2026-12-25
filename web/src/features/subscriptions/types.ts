@@ -39,6 +39,10 @@ export const subscriptionPlanSchema = z.object({
   allow_wallet_overflow: z.boolean().optional().default(true),
   max_purchase_per_user: z.number(),
   total_amount: z.number(),
+  limit_tokens_5h: z.number().optional().default(0),
+  limit_requests_5h: z.number().optional().default(0),
+  limit_tokens_week: z.number().optional().default(0),
+  limit_requests_week: z.number().optional().default(0),
   upgrade_group: z.string().optional(),
   downgrade_group: z.string().optional(),
   stripe_price_id: z.string().optional(),
@@ -71,8 +75,21 @@ export const userSubscriptionSchema = z.object({
 
 export type UserSubscription = z.infer<typeof userSubscriptionSchema>
 
+export interface WindowMetric {
+  limit: number
+  used: number
+  remaining: number
+  reset_at: number
+}
+
+export interface SubscriptionWindows {
+  rolling_5h: { tokens: WindowMetric; requests: WindowMetric }
+  calendar_week: { tokens: WindowMetric; requests: WindowMetric }
+}
+
 export interface UserSubscriptionRecord {
   subscription: UserSubscription
+  windows?: SubscriptionWindows
 }
 
 // ============================================================================

@@ -56,15 +56,9 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   const isCopied = copiedKeyId === apiKey.id
   const maskedKey = `sk-${apiKey.key}`
 
-  const handlePopoverOpen = useCallback(
-    (open: boolean) => {
-      setPopoverOpen(open)
-      if (open && !resolvedFullKey) {
-        resolveRealKey(apiKey.id)
-      }
-    },
-    [resolvedFullKey, resolveRealKey, apiKey.id]
-  )
+  const handlePopoverOpen = useCallback((open: boolean) => {
+    setPopoverOpen(open)
+  }, [])
 
   const handleCopy = useCallback(async () => {
     const realKey = resolvedFullKey || (await resolveRealKey(apiKey.id))
@@ -95,7 +89,11 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
           align='start'
         >
           <div className='space-y-2'>
-            <p className='text-muted-foreground text-xs'>{t('Full API Key')}</p>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'The full key is shown only when it is created. Create a new key if you no longer have it.'
+              )}
+            </p>
             {isLoading ? (
               <div className='flex items-center gap-2 py-2'>
                 <Loader2 className='size-3.5 animate-spin' />

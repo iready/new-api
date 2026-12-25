@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/kjbill"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -61,6 +62,10 @@ func main() {
 	err := InitResources()
 	if err != nil {
 		common.FatalLog(common.LogText("failed to initialize resources: %s", err.Error()))
+		return
+	}
+	if err = kjbill.InitFromEnv(); err != nil {
+		common.FatalLog("failed to initialize kj billing: " + err.Error())
 		return
 	}
 
@@ -163,6 +168,14 @@ func main() {
 
 	// Plugin credential refresh before expiry, on the master node every minute
 	service.StartPluginCredentialRefreshTask()
+
+	// Managed account balances at boot and every 30 minutes, so the account
+	// page shows package composition without a manual refresh.
+	service.StartUpstreamAccountBalanceTask()
+
+	// Managed account daily check-in at boot and hourly, independent of a
+	// channel change so a restart mid-day still checks in once.
+	service.StartUpstreamAccountCheckinTask()
 
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
@@ -386,6 +399,7 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
+	model.MigratePlainTokenKeys()
 
 	perfmetrics.Init()
 

@@ -205,9 +205,9 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 
 	if tieredResult != nil {
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
-			quota, clamp := common.QuotaFromDecimalChecked(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).
+			quota, clamp := common.QuotaFromDecimalChecked(operation_setting.ScaleUSDQuota(decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup).
 				Mul(decimal.NewFromFloat(snap.GroupRatio)).
-				Add(summary.ToolCallSurchargeQuota))
+				Add(summary.ToolCallSurchargeQuota)))
 			noteQuotaClamp(relayInfo, clamp)
 			return quota
 		}
@@ -216,9 +216,9 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 	// Saturate the final sum, not just the surcharge: tieredQuota can be near
 	// MaxQuota and adding the surcharge could push the total past the
 	// single-request quota policy bound.
-	total, clamp := common.QuotaFromDecimalChecked(
+	total, clamp := common.QuotaFromDecimalChecked(operation_setting.ScaleUSDQuota(
 		decimal.NewFromInt(int64(tieredQuota)).Add(summary.ToolCallSurchargeQuota),
-	)
+	))
 	noteQuotaClamp(relayInfo, clamp)
 	return total
 }
@@ -365,7 +365,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
 		}
-		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
+		quota, clamp := common.QuotaFromDecimalChecked(operation_setting.ScaleUSDQuota(quotaCalculateDecimal))
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
 	} else {
@@ -373,7 +373,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
 		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
+		quota, clamp := common.QuotaFromDecimalChecked(operation_setting.ScaleUSDQuota(quotaCalculateDecimal))
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
 	}
@@ -463,6 +463,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
+	if summary.TotalTokens > 0 {
+		relayInfo.SettledTokens = summary.TotalTokens
+	}
 	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
 	}

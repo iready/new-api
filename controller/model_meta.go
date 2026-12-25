@@ -220,6 +220,16 @@ func DeleteModelMeta(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
+func ClearUnpricedModelsMeta(c *gin.Context) {
+	result, err := model.ClearUnpricedCatalogModels()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "model.clear_unpriced", map[string]any{"deleted_count": result.DeletedCount, "updated_channels": result.UpdatedChannels})
+	common.ApiSuccess(c, result)
+}
+
 func BatchDeleteModelMeta(c *gin.Context) {
 	var request struct {
 		ModelIDs           []int `json:"model_ids"`

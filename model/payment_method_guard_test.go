@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,8 +57,8 @@ func insertTopUpForPaymentGuardTest(t *testing.T, tradeNo string, userID int, pa
 	t.Helper()
 	topUp := &TopUp{
 		UserId:          userID,
-		Amount:          2,
-		Money:           9.99,
+		Amount:          decimal.NewFromInt(2),
+		Money:           decimal.NewFromFloat(9.99),
 		TradeNo:         tradeNo,
 		PaymentMethod:   paymentProvider,
 		PaymentProvider: paymentProvider,
@@ -178,8 +179,8 @@ func createEpayTestOrder(t *testing.T, userId int, tradeNo string, provider stri
 	t.Helper()
 	topUp := TopUp{
 		UserId:          userId,
-		Amount:          2,
-		Money:           10.0,
+		Amount:          decimal.NewFromInt(2),
+		Money:           decimal.NewFromFloat(10.0),
 		TradeNo:         tradeNo,
 		PaymentMethod:   "alipay",
 		PaymentProvider: provider,

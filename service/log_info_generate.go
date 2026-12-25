@@ -90,6 +90,12 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		other.SetAdmin("is_multi_key", true)
 		other.SetAdmin("multi_key_index", common.GetContextKeyInt(ctx, constant.ContextKeyChannelMultiKeyIndex))
 	}
+	if accountID := common.GetContextKeyInt(ctx, constant.ContextKeyUpstreamAccountId); accountID > 0 {
+		other.SetAdmin("upstream_account_id", accountID)
+		if label := common.GetContextKeyString(ctx, constant.ContextKeyUpstreamAccountLabel); label != "" {
+			other.SetAdmin("upstream_account_label", label)
+		}
+	}
 	if common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
 		other.SetAdmin("local_count_tokens", true)
 	}

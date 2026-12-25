@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/kjbill"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -188,22 +189,31 @@ func GetTokenAutoGroups(c *gin.Context) {
 }
 
 func GetTokenKey(c *gin.Context) {
+	c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "客户 Key 只在创建时返回一次"})
+}
+
+func RotateTokenKey(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	userId := c.GetInt("id")
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	token, err := model.GetTokenByIds(id, userId)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	params := tokenAuditParams(c)
-	params["id"], params["name"] = token.Id, token.Name
+	params["id"] = id
+	params["action"] = "rotate"
+
+	plainKey, token, err := model.RotateUserTokenKey(id, userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	params["name"] = token.Name
 	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	common.ApiSuccess(c, gin.H{
-		"key": token.GetFullKey(),
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    gin.H{"key": plainKey},
 	})
 }
 
@@ -347,10 +357,11 @@ func AddToken(c *gin.Context) {
 		common.SysLog(common.LogText("failed to generate token key: %s", err.Error()))
 		return
 	}
+	storedKey := kjbill.HashKey(key)
 	cleanToken := model.Token{
 		UserId:             c.GetInt("id"),
 		Name:               token.Name,
-		Key:                key,
+		Key:                storedKey,
 		CreatedTime:        common.GetTimestamp(),
 		AccessedTime:       common.GetTimestamp(),
 		ExpiredTime:        token.ExpiredTime,
@@ -374,6 +385,7 @@ func AddToken(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
+		"data":    gin.H{"key": "sk-" + key},
 	})
 }
 
@@ -547,29 +559,6 @@ func GetTokenKeysBatch(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	params := tokenBatchAuditParams(c, tokenBatch.Ids)
-	if len(tokenBatch.Ids) == 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if len(tokenBatch.Ids) > 100 {
-		common.ApiErrorT(c, "Too many items in batch request, maximum is {{max}}", map[string]any{"max": 100})
-		return
-	}
-	userId := c.GetInt("id")
-	tokens, err := model.GetTokenKeysByIds(tokenBatch.Ids, userId)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	keysMap := make(map[int]string)
-	returnedIDs := make([]int, 0, len(tokens))
-	for _, t := range tokens {
-		keysMap[t.Id] = t.GetFullKey()
-		returnedIDs = append(returnedIDs, t.Id)
-	}
-	params["count"] = len(tokens)
-	params["returned_ids"] = returnedIDs
-	common.SetContextKey(c, constant.ContextKeyTokenAuditSucceeded, true)
-	common.ApiSuccess(c, gin.H{"keys": keysMap})
+	tokenBatchAuditParams(c, tokenBatch.Ids)
+	c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "客户 Key 只在创建时返回一次"})
 }

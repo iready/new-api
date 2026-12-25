@@ -17,10 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Info } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
+import { useStatus } from '@/hooks/use-status'
 
 import { SubscriptionsDialogs } from './components/subscriptions-dialogs'
 import { SubscriptionsPrimaryButtons } from './components/subscriptions-primary-buttons'
@@ -33,6 +38,30 @@ import { SubscriptionsTable } from './components/subscriptions-table'
 function SubscriptionsContent() {
   const { t } = useTranslation()
   const { complianceConfirmed } = useSubscriptions()
+  const { status } = useStatus()
+  const updateOption = useUpdateOption()
+  const activeLimit =
+    typeof status?.subscription_active_limit === 'number'
+      ? status.subscription_active_limit
+      : 1
+  const [limitText, setLimitText] = useState(String(activeLimit))
+
+  useEffect(() => {
+    setLimitText(String(activeLimit))
+  }, [activeLimit])
+
+  const saveLimit = () => {
+    const next = Number.parseInt(limitText, 10)
+    if (!Number.isFinite(next) || next < 0) {
+      setLimitText(String(activeLimit))
+      return
+    }
+    if (next === activeLimit) return
+    updateOption.mutate({
+      key: 'SubscriptionActiveLimit',
+      value: String(next),
+    })
+  }
 
   return (
     <>
@@ -42,6 +71,24 @@ function SubscriptionsContent() {
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <div className='flex items-center gap-2'>
+            <Label className='text-xs font-normal'>
+              {t('Active subscriptions per user')}
+            </Label>
+            <Input
+              type='number'
+              min={0}
+              step={1}
+              className='h-8 w-16'
+              value={limitText}
+              disabled={updateOption.isPending}
+              onChange={(e) => setLimitText(e.target.value)}
+              onBlur={saveLimit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur()
+                }
+              }}
+            />
             <Alert variant='default' className='hidden px-3 py-2 sm:flex'>
               <Info className='h-4 w-4' />
               <AlertDescription className='text-xs'>

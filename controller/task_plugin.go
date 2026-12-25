@@ -994,7 +994,9 @@ func GetTaskPluginOptions(c *gin.Context) {
 				"baseUrl":         meta.BaseURL,
 				"sortPriority":    meta.SortPriority,
 				"website":         meta.Website,
-				"models":          meta.Models,
+				// A provider plugin may declare no models; an empty list keeps
+				// every client's model handling the same as a task plugin's.
+				"models":          append([]string{}, meta.Models...),
 				"channelTypes":    meta.ChannelTypes,
 				"upstreams":       meta.Upstreams,
 				"usageSchema":     meta.UsageSchema,

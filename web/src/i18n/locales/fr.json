@@ -2987,7 +2987,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "Projets liés",
     "footer.defaultCopyright": "Tous droits réservés.",
-    "footer.new\u0061pi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
+    "footer.newapi.projectAttributionSuffix": "Tous droits réservés. Conçu et développé par les contributeurs du projet.",
     "For a stronger password": "Pour un mot de passe plus robuste",
     "For advanced custom channels this applies only to /v1/responses routes without protocol conversion.": "Pour les canaux personnalisés avancés, ceci ne s’applique qu’aux routes /v1/responses sans conversion de protocole.",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "Pour les canaux ajoutés après le 10 mai 2025, pas besoin de supprimer \".\" des noms de modèles lors du déploiement",
@@ -7833,6 +7833,22 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Usage Report": "Rapport d'utilisation",
+    "API Key Usage Report": "Rapport d'utilisation par clé API",
+    "Token consumption and converted cost per API key.": "Consommation de jetons et coût converti par clé API.",
+    "Model Usage Report": "Rapport d'utilisation des modèles",
+    "Request count, token breakdown, cache hit rate, and cost by model.": "Nombre de requêtes, détail des jetons, taux de cache et coût par modèle.",
+    "Channel Usage Report": "Rapport d'utilisation des canaux",
+    "Token usage, cache hit rate, and cost across upstream channels.": "Utilisation des jetons, taux de cache et coût par canal en amont.",
+    "Cache Hit Rate": "Taux de cache",
+    "Failed to load usage report": "Échec du chargement du rapport d'utilisation",
+    "Cache Tokens": "Jetons en cache",
+    "Metric summary": "Résumé",
+    "Converted cost": "Coût converti",
+    "Prompt tokens total": "Jetons d'entrée",
+    "Completion tokens total": "Jetons de sortie",
+    "Cache read tokens": "Lecture du cache",
+    "Cache hit ratio": "Taux de réussite"
   }
 }

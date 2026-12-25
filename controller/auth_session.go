@@ -73,6 +73,7 @@ func AuthLogout(c *gin.Context) {
 				service.ClearRefreshCookie(c)
 				cookieCleared = true
 			}
+			discardImpersonation(c)
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"message": "",
@@ -83,6 +84,7 @@ func AuthLogout(c *gin.Context) {
 	}
 	if cookieErr != nil || rawRefreshToken == "" {
 		service.ClearRefreshCookie(c)
+		discardImpersonation(c)
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 		return
 	}
@@ -91,7 +93,16 @@ func AuthLogout(c *gin.Context) {
 		return
 	}
 	service.ClearRefreshCookie(c)
+	discardImpersonation(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+}
+
+func discardImpersonation(c *gin.Context) {
+	if raw, err := c.Cookie(service.OriginRefreshCookieName); err == nil && raw != "" {
+		_ = service.RevokeByRefreshToken(raw, "", "logout")
+	}
+	service.ClearOriginRefreshCookie(c)
+	service.ClearImpersonateHint(c)
 }
 
 func GetLoginSessions(c *gin.Context) {

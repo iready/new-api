@@ -24,6 +24,7 @@ import {
   ArrowRightLeft,
   PanelLeftOpen,
   AlertCircle,
+  ShieldAlert,
   Puzzle,
   ChevronDown,
   ClipboardPaste,
@@ -134,6 +135,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   getAllModels,
   getChannel,
+  getChannels,
   getChannelDefaultBaseURLs,
   getGroups,
   getPrefillGroups,
@@ -213,7 +215,7 @@ import type { Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelTypeLogo } from '../channel-type-badge'
-import { useChannels } from '../channels-provider'
+import { useOptionalChannels } from '../channels-provider'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
 import { ConfigureModelsDialog } from '../dialogs/configure-models-dialog'
 import {
@@ -248,6 +250,14 @@ import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
 import { PluginCredentialPanel } from './plugin-credential-panel'
+import { ChannelUnpricedSyncDialog } from '../dialogs/channel-unpriced-sync-dialog'
+import { getModelPricing } from '@/features/model-pricing/api'
+import {
+  isManagedUpstreamPlugin,
+  setChannelUpstreamAccounts,
+} from '@/features/upstream-accounts/api'
+import { ManagedAccountPoolPicker } from './managed-account-pool-picker'
+import { api } from '@/lib/api'
 import {
   ChannelApiAccessSection,
   ChannelAuthSection,
@@ -452,7 +462,10 @@ export function ChannelMutateDrawer({
 }: ChannelMutateDrawerProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const { setOpen } = useChannels()
+  const channelsContext = useOptionalChannels()
+  const setOpen = channelsContext?.setOpen
+  const [poolAccountIds, setPoolAccountIds] = useState<number[]>([])
+  const [poolDirty, setPoolDirty] = useState(false)
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive = hasPermission(
     currentUser,
@@ -621,6 +634,17 @@ export function ChannelMutateDrawer({
     enabled: open && !showProviderPicker,
   })
 
+  // Lightweight channel list for the live same-group priority order preview
+  const { data: priorityChannelsData } = useQuery({
+    queryKey: ['channels-priority-preview'],
+    queryFn: async () => {
+      const res = await getChannels({ p: 1, page_size: 100 })
+      return res.data?.items ?? []
+    },
+    enabled: open && !showProviderPicker,
+    staleTime: 15_000,
+  })
+
   const { copyToClipboard } = useCopyToClipboard()
 
   const { channelKey, isChannelKeyLoading, handleRevealKey, verification } =
@@ -682,6 +706,8 @@ export function ChannelMutateDrawer({
   useEffect(() => {
     if (!open) {
       resetDoubaoApiUnlock()
+      setPoolAccountIds([])
+      setPoolDirty(false)
     }
   }, [open, resetDoubaoApiUnlock])
 
@@ -857,6 +883,9 @@ export function ChannelMutateDrawer({
   // Credentials of a plugin with its own login come from that login, so a
   // credential panel replaces the key input.
   const pluginLogin = boundTaskPlugin?.login === true
+  // Managed plugins keep their accounts in the upstream account store: the
+  // channel only records which account it uses, no credential UI here.
+  const managedAccountPlugin = isManagedUpstreamPlugin(currentTaskPluginKey)
   // Login acts on the saved channel, so a plugin picked in this edit waits
   // for the save.
   const loginChannelId =
@@ -1078,6 +1107,26 @@ export function ChannelMutateDrawer({
 
   // Transform models to multi-select options. Redirected models carry their
   // upstream target as a hint so the picker shows which names are aliases.
+  // Billing config decides visibility: a model this channel serves but that has
+  // no billing entry never reaches a client's model list.
+  const publishedModelsKey = [...new Set(currentModelsArray)].sort().join(',')
+  const billingStatusQuery = useQuery({
+    queryKey: ['channel-model-billing', publishedModelsKey],
+    queryFn: () => getModelPricing(currentModelsArray),
+    enabled: currentModelsArray.length > 0,
+    staleTime: 60 * 1000,
+  })
+  const unpricedModels = useMemo(() => {
+    const configured = new Set(
+      (billingStatusQuery.data?.entries ?? [])
+        .filter((entry) => Object.keys(entry.configured ?? {}).length > 0)
+        .map((entry) => entry.model_name)
+    )
+    return currentModelsArray.filter((model) => !configured.has(model))
+  }, [billingStatusQuery.data, currentModelsArray])
+
+  const [unpricedSyncOpen, setUnpricedSyncOpen] = useState(false)
+
   const modelOptions = useMemo(() => {
     const targetBySource = new Map(
       modelMappingGuardrail.entries.map((entry) => [entry.source, entry.target])
@@ -1087,14 +1136,20 @@ export function ChannelMutateDrawer({
       ...currentModelsArray,
       ...pluginExtensions.flatMap((plugin) => plugin.models),
     ])
+    const unpriced = new Set(unpricedModels)
     return [...allModels].map((model) => {
       const target = targetBySource.get(model)
+      const redirectHint = target
+        ? t('Redirects to {{model}}', { model: target })
+        : undefined
+      const unpricedHint =
+        unpriced.has(model) && !target
+          ? t('No billing config: clients will not see this model')
+          : undefined
       return {
         value: model,
         label: model,
-        hint: target
-          ? t('Redirects to {{model}}', { model: target })
-          : undefined,
+        hint: redirectHint ?? unpricedHint,
       }
     })
   }, [
@@ -1102,6 +1157,7 @@ export function ChannelMutateDrawer({
     currentModelsArray,
     pluginExtensions,
     modelMappingGuardrail.entries,
+    unpricedModels,
     t,
   ])
 
@@ -1631,7 +1687,8 @@ export function ChannelMutateDrawer({
       })
     }
     onOpenChange(false)
-    setOpen(null)
+    setOpen?.(null)
+    if (!setOpen) onOpenChange(false)
   }, [channelId, queryClient, onOpenChange, setOpen])
 
   // Show missing models confirmation dialog
@@ -1728,8 +1785,8 @@ export function ChannelMutateDrawer({
     async (data: ChannelFormValues) => {
       if (isEditing && !channelData?.data) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
-      // Validate key is required when creating
-      if (!isEditing && !pluginLogin && !data.key?.trim()) {
+      // Validate key is required when creating (unless plugin login or managed account pool)
+      if (!isEditing && !pluginLogin && !managedAccountPlugin && !data.key?.trim()) {
         form.setError('key', {
           type: 'manual',
           message: ERROR_MESSAGES.REQUIRED_KEY,
@@ -1860,13 +1917,32 @@ export function ChannelMutateDrawer({
         }
       }
 
-      // A login plugin never takes a typed key, even one left over from
-      // another provider.
+      // A login plugin or managed pool never takes a typed key, even one left
+      // over from another provider.
       const loginPlugin = pluginLogin ? boundTaskPlugin : undefined
-      if (loginPlugin) data.key = ''
+      if (loginPlugin || managedAccountPlugin) data.key = ''
 
       try {
         const result = await channelMutation.mutateAsync(data)
+        const targetChannelId = result.channelId ?? channelId
+        if (managedAccountPlugin && poolDirty && targetChannelId) {
+          try {
+            await setChannelUpstreamAccounts({
+              channel_id: targetChannelId,
+              account_ids: poolAccountIds,
+              multi_key_mode: data.multi_key_type || 'polling',
+            })
+            setPoolDirty(false)
+            queryClient.invalidateQueries({
+              queryKey: ['upstream-accounts-pool'],
+            })
+          } catch (poolError) {
+            handleServerError(
+              poolError,
+              t('Channel saved, but failed to update bound accounts')
+            )
+          }
+        }
         if (!isEditing && loginPlugin && result.channelId) {
           setLoginRequest({
             channelId: result.channelId,
@@ -1881,6 +1957,11 @@ export function ChannelMutateDrawer({
     [
       isEditing,
       pluginLogin,
+      managedAccountPlugin,
+      poolDirty,
+      poolAccountIds,
+      channelId,
+      queryClient,
       boundTaskPlugin,
       pluginConfigSchema,
       providerTarget,
@@ -2402,6 +2483,73 @@ export function ChannelMutateDrawer({
         />
       </div>
 
+      {(() => {
+        const groupList = Array.isArray(currentGroups)
+          ? currentGroups
+          : String(currentGroups ?? '').split(',')
+        const groupSet = new Set(
+          groupList.map((g) => g.trim()).filter(Boolean)
+        )
+        const modelSet = new Set(currentModelsArray)
+        const peers = (priorityChannelsData ?? [])
+          .filter((ch) => {
+            if (ch.id === channelId || ch.status !== 1) return false
+            const chGroups = (ch.group ?? '')
+              .split(',')
+              .map((g) => g.trim())
+              .filter(Boolean)
+            const chModels = (ch.models ?? '')
+              .split(',')
+              .map((m) => m.trim())
+              .filter(Boolean)
+            const groupOverlap =
+              groupSet.size === 0 || chGroups.some((g) => groupSet.has(g))
+            const modelOverlap =
+              modelSet.size === 0 || chModels.some((m) => modelSet.has(m))
+            return groupOverlap && modelOverlap
+          })
+          .map((ch) => ({
+            id: ch.id,
+            name: ch.name,
+            priority: Number(ch.priority ?? 0),
+            isCurrent: false,
+          }))
+        if (peers.length === 0) return null
+        const selfPriority = Number(formValues.priority ?? 0)
+        const timeline = [
+          ...peers,
+          {
+            id: channelId ?? -1,
+            name: formValues.name?.trim() || t('Current channel'),
+            priority: selfPriority,
+            isCurrent: true,
+          },
+        ]
+          .sort((a, b) => b.priority - a.priority)
+          .slice(0, 6)
+        return (
+          <div className='bg-muted/40 flex flex-wrap items-center gap-1.5 rounded-md border px-3 py-2 text-xs'>
+            <span className='text-muted-foreground mr-1 font-medium'>
+              {t('Routing order preview')}:
+            </span>
+            {timeline.map((item, idx) => (
+              <span key={`${item.isCurrent ? 'self' : item.id}-${idx}`} className='inline-flex items-center gap-1.5'>
+                {idx > 0 && (
+                  <ArrowRight className='text-muted-foreground h-3 w-3' aria-hidden='true' />
+                )}
+                <Badge
+                  variant={item.isCurrent ? 'default' : 'outline'}
+                  className='h-5 gap-1 px-1.5 text-[11px] font-normal tabular-nums'
+                >
+                  <span>{item.isCurrent ? t('Current') : `#${item.id} ${item.name}`}</span>
+                  <span className='opacity-75'>({item.priority})</span>
+                </Badge>
+              </span>
+            ))}
+          </div>
+        )
+      })()}
+
       <FormField
         control={form.control}
         name='test_model'
@@ -2647,8 +2795,21 @@ export function ChannelMutateDrawer({
                 value={field.value || ''}
                 onChange={field.onChange}
                 disabled={isSubmitting}
-                sourceModelOptions={currentModelsArray}
-                targetModelOptions={modelOptions.map((option) => option.value)}
+                sourceModelOptions={[
+                  ...new Set([
+                    ...modelOptions.map((option) => option.value),
+                    ...currentModelsArray,
+                  ]),
+                ]}
+                targetModelOptions={
+                  upstreamModelList.length > 0
+                    ? upstreamModelList
+                    : [...new Set([...currentModelsArray, ...modelOptions.map((o) => o.value)])]
+                }
+                upstreamModels={upstreamModelList}
+                onSwappedModels={(newSources) => {
+                  updateModels([...currentModelsArray, ...newSources])
+                }}
                 onBatchAdd={
                   canBatchMap
                     ? () =>
@@ -3353,9 +3514,15 @@ export function ChannelMutateDrawer({
                 >
                   <div className='flex items-start justify-between gap-3'>
                     <div className='min-w-0 space-y-1'>
-                      <FormLabel required>{t('Models')}</FormLabel>
+                      <FormLabel required={currentType !== CHANNEL_TYPE_TASK_PLUGIN}>
+                        {t('Models')}
+                      </FormLabel>
                       <FormDescription>
-                        {t(FIELD_DESCRIPTIONS.MODELS)}
+                        {currentType === CHANNEL_TYPE_TASK_PLUGIN
+                          ? t(
+                              'A plugin channel may be saved before its account logs in; pick models afterwards.'
+                            )
+                          : t(FIELD_DESCRIPTIONS.MODELS)}
                       </FormDescription>
                     </div>
                     <Button
@@ -3386,6 +3553,26 @@ export function ChannelMutateDrawer({
                       copyChipOnClick
                     />
                   </FormControl>
+                  {unpricedModels.length > 0 && (
+                    <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-amber-600 dark:text-amber-400'>
+                      <ShieldAlert className='size-3.5 shrink-0' />
+                      <span>
+                        {t(
+                          '{{count}} model(s) have no billing config and will be invisible to clients',
+                          { count: unpricedModels.length }
+                        )}
+                      </span>
+                      <Button
+                        type='button'
+                        variant='link'
+                        size='sm'
+                        className='h-auto p-0 text-xs'
+                        onClick={() => setUnpricedSyncOpen(true)}
+                      >
+                        {t('Sync from price sources')}
+                      </Button>
+                    </div>
+                  )}
                   <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
                     <Route className='size-3.5 shrink-0' aria-hidden='true' />
                     {mappingCount > 0 && (
@@ -4549,7 +4736,32 @@ export function ChannelMutateDrawer({
             )}
 
             <ChannelAuthSection>
-              {!isEditing && (
+              {managedAccountPlugin && (
+                <ManagedAccountPoolPicker
+                  channelId={isEditing ? channelId : null}
+                  pluginKey={currentTaskPluginKey}
+                  selectedIds={poolAccountIds}
+                  onSelectedIdsChange={(ids, isInitialSeed) => {
+                    setPoolAccountIds(ids)
+                    setPoolDirty(!isInitialSeed)
+                  }}
+                  pollingMode={
+                    multiKeyType ||
+                    channelData?.data?.channel_info?.multi_key_mode ||
+                    'polling'
+                  }
+                  onPollingModeChange={(mode) => {
+                    form.setValue(
+                      'multi_key_type',
+                      mode as 'polling' | 'random',
+                      { shouldDirty: true }
+                    )
+                    setPoolDirty(true)
+                  }}
+                  disabled={sensitiveLocked || isSubmitting}
+                />
+              )}
+              {!isEditing && !managedAccountPlugin && (
                 <FormField
                   control={form.control}
                   name='multi_key_mode'
@@ -4591,7 +4803,7 @@ export function ChannelMutateDrawer({
                 />
               )}
 
-              {pluginLogin ? (
+              {managedAccountPlugin ? null : pluginLogin ? (
                 <PluginCredentialPanel
                   channelId={loginChannelId}
                   multiKey={isMultiKeyChannel}
@@ -5474,6 +5686,15 @@ export function ChannelMutateDrawer({
           }}
         />
       )}
+
+      <ChannelUnpricedSyncDialog
+        open={unpricedSyncOpen}
+        onOpenChange={setUnpricedSyncOpen}
+        unpricedModels={unpricedModels}
+        onSynced={async () => {
+          await billingStatusQuery.refetch()
+        }}
+      />
     </>
   )
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 
 	"gorm.io/gorm"
 )
@@ -315,32 +316,11 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 			names[record.ModelName] = struct{}{}
 		}
 		if removeFromChannels {
-			var channels []Channel
-			// Read only routing fields. Lock channels in a consistent order, then
-			// update models and abilities in the same transaction as metadata.
-			if err := lockForUpdate(tx).Select("id", "models", "status", "group", "priority", "weight", "tag").Order("id").Find(&channels).Error; err != nil {
+			updated, err := removeExactModelNamesFromChannels(tx, names)
+			if err != nil {
 				return err
 			}
-			for _, channel := range channels {
-				models := channel.GetModels()
-				remaining := make([]string, 0, len(models))
-				for _, name := range models {
-					if _, remove := names[strings.TrimSpace(name)]; !remove {
-						remaining = append(remaining, name)
-					}
-				}
-				if len(remaining) == len(models) {
-					continue
-				}
-				channel.Models = strings.Join(remaining, ",")
-				if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("models", channel.Models).Error; err != nil {
-					return err
-				}
-				if err := channel.UpdateAbilities(tx); err != nil {
-					return err
-				}
-				result.UpdatedChannels++
-			}
+			result.UpdatedChannels += updated
 		}
 		if err := tx.Where("id IN ?", modelIDs).Delete(&Model{}).Error; err != nil {
 			return err
@@ -384,6 +364,124 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 		BumpSyncTopic(SyncTopicChannels)
 	}
 	RefreshPricing()
+	return result, nil
+}
+
+// catalogPriceUnset matches the model list "Unset price" cell: no saved token
+// ratio, request price, or billing expression. Built-in expressions and
+// self-use fallback ratios are already applied to effective.
+func catalogPriceUnset(effective PricingValues) bool {
+	if mode, _ := effective["billing_setting.billing_mode"].(string); mode == billing_setting.BillingModeTieredExpr {
+		if expr, _ := effective["billing_setting.billing_expr"].(string); strings.TrimSpace(expr) != "" {
+			return false
+		}
+	}
+	if _, ok := effective["ModelPrice"]; ok {
+		return false
+	}
+	if _, ok := effective["ModelRatio"]; ok {
+		return false
+	}
+	return true
+}
+
+func unpricedCatalogTargets(rows []*Model, values map[string]map[string]any) (ids []int, channelNames []string) {
+	for _, row := range rows {
+		if row == nil || row.NameRule != NameRuleExact || strings.TrimSpace(row.ModelName) == "" {
+			continue
+		}
+		if !catalogPriceUnset(effectiveModelPricing(values, row.ModelName)) {
+			continue
+		}
+		if row.Id > 0 {
+			ids = append(ids, row.Id)
+			continue
+		}
+		channelNames = append(channelNames, row.ModelName)
+	}
+	return ids, channelNames
+}
+
+func removeExactModelNamesFromChannels(tx *gorm.DB, names map[string]struct{}) (int, error) {
+	if len(names) == 0 {
+		return 0, nil
+	}
+	var channels []Channel
+	if err := lockForUpdate(tx).Select("id", "models", "status", "group", "priority", "weight", "tag").Order("id").Find(&channels).Error; err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, channel := range channels {
+		models := channel.GetModels()
+		remaining := make([]string, 0, len(models))
+		for _, name := range models {
+			if _, remove := names[strings.TrimSpace(name)]; !remove {
+				remaining = append(remaining, name)
+			}
+		}
+		if len(remaining) == len(models) {
+			continue
+		}
+		channel.Models = strings.Join(remaining, ",")
+		if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("models", channel.Models).Error; err != nil {
+			return updated, err
+		}
+		if err := channel.UpdateAbilities(tx); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
+}
+
+// ClearUnpricedCatalogModels drops exact catalog rows that show no price and
+// removes those names from channels. Matching rules and priced models stay.
+func ClearUnpricedCatalogModels() (ModelDeleteResult, error) {
+	values, _, _, err := readModelPricingMaps(DB)
+	if err != nil {
+		return ModelDeleteResult{}, err
+	}
+	rows, _, err := SearchModelsWithChannels("", "", "", "", 0, -1)
+	if err != nil {
+		return ModelDeleteResult{}, err
+	}
+	ids, channelNames := unpricedCatalogTargets(rows, values)
+	result := ModelDeleteResult{}
+	for len(ids) > 0 {
+		n := len(ids)
+		if n > 1000 {
+			n = 1000
+		}
+		part, err := DeleteModelMetadata(ids[:n], true, false)
+		if err != nil {
+			return ModelDeleteResult{}, err
+		}
+		result.DeletedCount += part.DeletedCount
+		result.UpdatedChannels += part.UpdatedChannels
+		ids = ids[n:]
+	}
+	if len(channelNames) == 0 {
+		return result, nil
+	}
+	names := make(map[string]struct{}, len(channelNames))
+	for _, name := range channelNames {
+		names[name] = struct{}{}
+	}
+	updated := 0
+	err = metadataTransaction(func(tx *gorm.DB) error {
+		var removeErr error
+		updated, removeErr = removeExactModelNamesFromChannels(tx, names)
+		return removeErr
+	})
+	if err != nil {
+		return ModelDeleteResult{}, err
+	}
+	result.DeletedCount += len(channelNames)
+	result.UpdatedChannels += updated
+	if updated > 0 {
+		InitChannelCache()
+		BumpSyncTopic(SyncTopicChannels)
+	}
 	return result, nil
 }
 

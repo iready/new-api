@@ -44,6 +44,8 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<QuotaAdjustMode>('add')
   const [amount, setAmount] = useState('')
+  const [reason, setReason] = useState('')
+  const [requestId, setRequestId] = useState('')
   const [loading, setLoading] = useState(false)
 
   const { meta: currencyMeta } = getCurrencyDisplay()
@@ -73,6 +75,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const handleConfirm = async () => {
     if (!amount && mode !== 'override') return
     if (quotaValue <= 0 && mode !== 'override') return
+    if (!reason.trim()) return
 
     setLoading(true)
     try {
@@ -83,10 +86,14 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         action: 'add_quota',
         mode,
         value: mode === 'override' ? value : Math.abs(value),
+        reason: reason.trim(),
+        request_id: requestId.trim() || undefined,
       })
       if (result.success) {
         toast.success(t('Quota adjusted successfully'))
         setAmount('')
+        setReason('')
+        setRequestId('')
         setMode('add')
         props.onOpenChange(false)
         props.onSuccess()
@@ -102,6 +109,8 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
   const handleCancel = () => {
     setAmount('')
+    setReason('')
+    setRequestId('')
     setMode('add')
     props.onOpenChange(false)
   }
@@ -150,9 +159,9 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
                   setAmount('')
                 }}
               >
-                {m === 'add' && t('Add')}
-                {!(m === 'add') && m === 'subtract' && t('Subtract')}
-                {!(m === 'add') && !(m === 'subtract') && t('Override')}
+                {m === 'add' && t('Manual recharge')}
+                {!(m === 'add') && m === 'subtract' && t('Manual refund')}
+                {!(m === 'add') && !(m === 'subtract') && t('Manual adjustment')}
               </Button>
             ))}
           </div>
@@ -172,6 +181,21 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleConfirm()
             }}
+          />
+        </div>
+        <div className='space-y-2'>
+          <Label>{t('Reason')}</Label>
+          <Input
+            value={reason}
+            placeholder={t('A reason is required')}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </div>
+        <div className='space-y-2'>
+          <Label>{t('Tied request id')}</Label>
+          <Input
+            value={requestId}
+            onChange={(e) => setRequestId(e.target.value)}
           />
         </div>
       </div>

@@ -98,6 +98,7 @@ async function renderEditor(fixture: EditorFixture = {}) {
     defaultOptions: { queries: { retry: false } },
   })
   client = queryClient
+  const onChange = vi.fn()
   const view = render(
     <QueryClientProvider client={client}>
       <ModelRatioVisualEditor
@@ -125,7 +126,7 @@ async function renderEditor(fixture: EditorFixture = {}) {
         pluginBillingExpr={pluginBillingExpr}
         filterMode={fixture.filterMode}
         candidateModelNames={fixture.candidateModelNames}
-        onChange={vi.fn()}
+        onChange={onChange}
         onSave={vi.fn()}
         isSaving={false}
       />
@@ -134,7 +135,7 @@ async function renderEditor(fixture: EditorFixture = {}) {
   // The real page has pricing metadata loaded long before the user drags over
   // a model name, so settle the pricing query before interacting.
   await waitFor(() => expect(queryClient.isFetching()).toBe(0))
-  return { ...view, queryClient }
+  return { ...view, queryClient, onChange }
 }
 
 // A drag-select ends with mousedown/mouseup inside the row and the browser
@@ -438,4 +439,28 @@ it('filters the table down to the models whose price needs attention', async () 
     screen.queryByRole('row', { name: /claude-sonnet/ })
   ).not.toBeInTheDocument()
   expect(within(filter).getByText('Price needs attention')).toBeInTheDocument()
+})
+
+it('removes selected model pricing drafts in one batch', async () => {
+  const user = userEvent.setup()
+  const { onChange } = await renderEditor()
+  const mini = await screen.findByRole('row', { name: /gpt-4\.1-mini/ })
+  const sonnet = screen.getByRole('row', { name: /claude-sonnet/ })
+
+  await user.click(within(mini).getByRole('checkbox', { name: 'Select row' }))
+  await user.click(within(sonnet).getByRole('checkbox', { name: 'Select row' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Delete selected models' })
+  )
+  await user.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', {
+      name: 'Delete',
+    })
+  )
+
+  const ratioUpdate = onChange.mock.calls.find(
+    ([field]: [string]) => field === 'ModelRatio'
+  )
+  expect(ratioUpdate).toBeTruthy()
+  expect(JSON.parse(ratioUpdate![1])).toEqual({})
 })

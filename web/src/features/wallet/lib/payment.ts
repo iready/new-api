@@ -112,14 +112,14 @@ export function isWaffoPancakePayment(paymentType: string): boolean {
 }
 
 export interface PaymentProcessors {
-  regular: (topupAmount: number, paymentType: string) => Promise<boolean>
-  waffo: (topupAmount: number, payMethodIndex: number) => Promise<boolean>
-  waffoPancake: (topupAmount: number) => Promise<boolean>
+  regular: (topupAmount: string, paymentType: string) => Promise<boolean>
+  waffo: (topupAmount: string, payMethodIndex: number) => Promise<boolean>
+  waffoPancake: (topupAmount: string) => Promise<boolean>
 }
 
 export async function dispatchSelectedPayment(
   paymentMethod: PaymentMethod,
-  topupAmount: number,
+  topupAmount: string,
   waffoMethodIndex: number | null,
   processors: PaymentProcessors
 ): Promise<boolean> {

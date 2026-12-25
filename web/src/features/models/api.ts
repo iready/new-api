@@ -650,6 +650,15 @@ export interface ModelDeleteResult {
   updated_channels: number
 }
 
+export async function clearUnpricedModels(): Promise<{
+  success: boolean
+  message?: string
+  data: { deleted_count: number; updated_channels: number }
+}> {
+  const res = await api.post('/api/models/clear-unpriced')
+  return res.data
+}
+
 export async function deleteModels(
   modelIds: number[],
   removeFromChannels = false,

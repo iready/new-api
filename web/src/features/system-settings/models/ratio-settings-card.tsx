@@ -171,6 +171,7 @@ export function RatioSettingsCard({
   toolPricesDefault,
   titleKey = 'Pricing Ratios',
   visibleTabs = ['models', 'groups', 'tool-prices', 'upstream-sync'],
+  initialTab,
 }: RatioSettingsCardProps) {
   const { t } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 639px)')
@@ -470,7 +471,10 @@ export function RatioSettingsCard({
       4: 'grid-cols-4',
       5: 'grid-cols-5',
     }[visibleTabs.length] ?? 'grid-cols-4'
-  const defaultTab = visibleTabs[0] ?? 'models'
+  const defaultTab =
+    initialTab && visibleTabs.includes(initialTab as RatioTabId)
+      ? (initialTab as RatioTabId)
+      : (visibleTabs[0] ?? 'models')
 
   const renderTabContent = (tab: RatioTabId) => {
     if (tab === 'models' || tab === 'unset-models') {

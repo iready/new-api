@@ -72,7 +72,7 @@ export async function getTokenAutoGroups(): Promise<
 // Create a new API key
 export async function createApiKey(
   data: ApiKeyFormData
-): Promise<ApiResponse<ApiKey>> {
+): Promise<ApiResponse<{ key?: string }>> {
   const res = await api.post('/api/token/', data)
   return res.data
 }
@@ -124,4 +124,44 @@ export async function fetchTokenKeysBatch(ids: number[]): Promise<{
 }> {
   const res = await api.post('/api/token/batch/keys', { ids })
   return res.data
+}
+
+// Rotate a token's secret while keeping its name, group, quota, expiry, and limits.
+export async function rotateApiKey(
+  id: number
+): Promise<ApiResponse<{ key: string }>> {
+  const res = await api.post(`/api/token/${id}/rotate`)
+  return res.data
+}
+
+const SESSION_TOKEN_KEYS_STORAGE = 'kj_session_token_keys'
+
+function readSessionTokenKeys(): Record<string, string> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_TOKEN_KEYS_STORAGE)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
+export function rememberSessionTokenKey(id: number, key: string): void {
+  if (typeof window === 'undefined' || !id || !key) return
+  try {
+    const normalized = key.startsWith('sk-') ? key : `sk-${key}`
+    const map = readSessionTokenKeys()
+    map[String(id)] = normalized
+    window.sessionStorage.setItem(SESSION_TOKEN_KEYS_STORAGE, JSON.stringify(map))
+  } catch {
+    // Ignore storage quota / privacy mode failures.
+  }
+}
+
+export function getSessionTokenKey(id: number): string | null {
+  if (!id) return null
+  const value = readSessionTokenKeys()[String(id)]
+  return typeof value === 'string' && value.length > 0 ? value : null
 }

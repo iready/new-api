@@ -4,7 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/md5"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -152,6 +158,139 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			digest := sha256.Sum256(data)
 			return encodeDigest(r, digest[:], encoding)
 		}),
+		"md5": runtime.Function("md5", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			data, err := signingInput(r, "md5", moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			encoding, err := digestEncoding(r, "md5", moejs.Arg(args, 1), "hex")
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			digest := md5.Sum(data)
+			return encodeDigest(r, digest[:], encoding)
+		}),
+		"aesCBCEncrypt": runtime.Function("aesCBCEncrypt", 3, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			plain, err := signingInput(r, "aesCBCEncrypt", moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			key, err := signingInput(r, "aesCBCEncrypt", moejs.Arg(args, 1))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			iv, err := signingInput(r, "aesCBCEncrypt", moejs.Arg(args, 2))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			encoding, err := digestEncoding(r, "aesCBCEncrypt", moejs.Arg(args, 3), "base64")
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+				return moejs.Undefined(), r.TypeError("utils.aesCBCEncrypt key must be 16, 24 or 32 bytes")
+			}
+			if len(iv) != aes.BlockSize {
+				return moejs.Undefined(), r.TypeError("utils.aesCBCEncrypt iv must be 16 bytes")
+			}
+			block, err := aes.NewCipher(key)
+			if err != nil {
+				return moejs.Undefined(), r.TypeError("utils.aesCBCEncrypt cannot initialize AES cipher")
+			}
+			pad := aes.BlockSize - len(plain)%aes.BlockSize
+			padded := make([]byte, len(plain)+pad)
+			copy(padded, plain)
+			for i := len(plain); i < len(padded); i++ {
+				padded[i] = byte(pad)
+			}
+			out := make([]byte, len(padded))
+			cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, padded)
+			return encodeDigest(r, out, encoding)
+		}),
+		"rsaEncryptPKCS1v15": runtime.Function("rsaEncryptPKCS1v15", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			plain, err := signingInput(r, "rsaEncryptPKCS1v15", moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			keyPEM, err := stringValue(r, moejs.Arg(args, 1))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			encoding, err := digestEncoding(r, "rsaEncryptPKCS1v15", moejs.Arg(args, 2), "base64")
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			if len(keyPEM) > maxPrivateKeyPEMBytes {
+				return moejs.Undefined(), r.RangeError("utils.rsaEncryptPKCS1v15 public key PEM exceeds 16 KiB")
+			}
+			block, _ := pem.Decode([]byte(keyPEM))
+			if block == nil {
+				return moejs.Undefined(), r.TypeError("utils.rsaEncryptPKCS1v15 public key is not PEM text")
+			}
+			var pub *rsa.PublicKey
+			switch block.Type {
+			case "PUBLIC KEY":
+				parsed, _ := x509.ParsePKIXPublicKey(block.Bytes)
+				pub, _ = parsed.(*rsa.PublicKey)
+			case "RSA PUBLIC KEY":
+				pub, _ = x509.ParsePKCS1PublicKey(block.Bytes)
+			default:
+				return moejs.Undefined(), r.TypeError("utils.rsaEncryptPKCS1v15 requires a PUBLIC KEY or RSA PUBLIC KEY PEM block")
+			}
+			if pub == nil {
+				return moejs.Undefined(), r.TypeError("utils.rsaEncryptPKCS1v15 public key is not a valid RSA public key")
+			}
+			if len(plain) > pub.Size()-11 {
+				return moejs.Undefined(), r.RangeError("utils.rsaEncryptPKCS1v15 plaintext is too long for RSA key")
+			}
+			encrypted, err := rsa.EncryptPKCS1v15(rand.Reader, pub, plain)
+			if err != nil {
+				return moejs.Undefined(), r.TypeError("utils.rsaEncryptPKCS1v15 encryption failed")
+			}
+			return encodeDigest(r, encrypted, encoding)
+		}),
+		"signES256": runtime.Function("signES256", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			// Error messages are fixed text: they never quote the key or
+			// wrap a parser error that could describe its contents.
+			data, err := signingInput(r, "signES256", moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			keyPEM, err := stringValue(r, moejs.Arg(args, 1))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			encoding, err := digestEncoding(r, "signES256", moejs.Arg(args, 2), "base64")
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			if len(keyPEM) > maxPrivateKeyPEMBytes {
+				return moejs.Undefined(), r.RangeError("utils.signES256 private key PEM exceeds 16 KiB")
+			}
+			block, _ := pem.Decode([]byte(keyPEM))
+			if block == nil {
+				return moejs.Undefined(), r.TypeError("utils.signES256 private key is not PEM text")
+			}
+			var key *ecdsa.PrivateKey
+			switch block.Type {
+			case "EC PRIVATE KEY":
+				key, _ = x509.ParseECPrivateKey(block.Bytes)
+			case "PRIVATE KEY":
+				parsed, _ := x509.ParsePKCS8PrivateKey(block.Bytes)
+				key, _ = parsed.(*ecdsa.PrivateKey)
+			default:
+				return moejs.Undefined(), r.TypeError("utils.signES256 requires an EC PRIVATE KEY or PRIVATE KEY PEM block")
+			}
+			if key == nil || key.Curve != elliptic.P256() {
+				return moejs.Undefined(), r.TypeError("utils.signES256 private key is not a valid P-256 EC private key")
+			}
+			hashed := sha256.Sum256(data)
+			signature, err := ecdsa.SignASN1(rand.Reader, key, hashed[:])
+			if err != nil {
+				return moejs.Undefined(), r.TypeError("utils.signES256 cannot sign with this EC private key")
+			}
+			return encodeDigest(r, signature, encoding)
+		}),
 		"hmacSHA256": runtime.Function("hmacSHA256", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			message, err := signingInput(r, "hmacSHA256", moejs.Arg(args, 0))
 			if err != nil {
@@ -210,6 +349,13 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 				return moejs.Undefined(), r.TypeError("utils.signRS256 cannot sign with this RSA private key")
 			}
 			return encodeDigest(r, signature, encoding)
+		}),
+		"generateP256": runtime.Function("generateP256", 0, func(r *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			privatePEM, publicPEM, err := generateP256KeyPair()
+			if err != nil {
+				return moejs.Undefined(), r.TypeError("utils.generateP256 cannot generate a P-256 key")
+			}
+			return r.FromGo(map[string]string{"privateKeyPEM": privatePEM, "publicKeyPEM": publicPEM})
 		}),
 		"base64": runtime.Function("base64", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			value, err := stringValue(r, moejs.Arg(args, 0))
@@ -430,6 +576,27 @@ func encodeDigest(r *moejs.Realm, digest []byte, encoding string) (moejs.Value, 
 		return r.FromGo(digest)
 	}
 	return moejs.String(hex.EncodeToString(digest)), nil
+}
+
+// generateP256KeyPair returns a fresh ECDSA P-256 key pair as SEC1
+// (EC PRIVATE KEY) and SPKI (PUBLIC KEY) PEM text, for a vendor device key.
+// Errors are fixed text: they never describe the key material.
+func generateP256KeyPair() (privatePEM, publicPEM string, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", "", errors.New("P-256 key generation failed")
+	}
+	sec1, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return "", "", errors.New("P-256 private key encoding failed")
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return "", "", errors.New("P-256 public key encoding failed")
+	}
+	private := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1})
+	public := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})
+	return string(private), string(public), nil
 }
 
 func signVolcV4(request volcSignRequest, now func() time.Time) (map[string]string, error) {

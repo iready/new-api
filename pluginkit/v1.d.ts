@@ -14,10 +14,20 @@ export interface HostUtils {
   uuid(): string;
   /** A string is its UTF-8 bytes, a buffer or view its bytes; each argument is at most 64 MiB. The encoding defaults to hex; bytes returns an ArrayBuffer. */
   sha256(data: SigningInput, encoding?: DigestEncoding): string | ArrayBuffer;
+  /** MD5 digest; each argument is at most 64 MiB. The encoding defaults to hex. */
+  md5(data: SigningInput, encoding?: DigestEncoding): string | ArrayBuffer;
+  /** AES-CBC with PKCS#7 padding; key must be 16, 24 or 32 bytes and iv 16 bytes. The encoding defaults to base64. */
+  aesCBCEncrypt(plain: SigningInput, key: SigningInput, iv: SigningInput, encoding?: DigestEncoding): string | ArrayBuffer;
+  /** RSAES-PKCS1-v1_5 encryption with a PEM PUBLIC KEY or RSA PUBLIC KEY block of at most 16 KiB. The encoding defaults to base64. */
+  rsaEncryptPKCS1v15(plain: SigningInput, publicKeyPem: string, encoding?: DigestEncoding): string | ArrayBuffer;
+  /** ECDSA P-256 with SHA-256 (ASN.1 DER) with a PEM EC PRIVATE KEY or PRIVATE KEY block of at most 16 KiB. The encoding defaults to base64. */
+  signES256(data: SigningInput, privateKeyPem: string, encoding?: DigestEncoding): string | ArrayBuffer;
   /** hmacSHA256(message, secret) with two strings returns the hex digest. A bytes result can key the next call, as AWS SigV4 and Tencent Cloud TC3 derive their keys. */
   hmacSHA256(message: SigningInput, key: SigningInput, encoding?: DigestEncoding): string | ArrayBuffer;
   /** RSASSA-PKCS1-v1_5 with SHA-256 (JWT RS256) with a PEM PRIVATE KEY or RSA PRIVATE KEY block of at most 16 KiB. The encoding defaults to base64url. */
   signRS256(data: SigningInput, privateKeyPem: string, encoding?: DigestEncoding): string | ArrayBuffer;
+  /** A fresh ECDSA P-256 key pair: SEC1 "EC PRIVATE KEY" and SPKI "PUBLIC KEY" PEM text. For a vendor device key that is generated once per login. */
+  generateP256(): {privateKeyPEM: string; publicKeyPEM: string};
   jwtSignHS256(claims: Record<string, JSONValue>, secret: string): string;
   base64(value: string): string;
   base64URL(value: string): string;
@@ -210,8 +220,8 @@ export declare function login(ctx: PluginLoginContext, input: LoginInput): Login
 /** {relogin: true} marks the credential as needing a new login and disables it; a throw is a temporary failure. */
 export declare function refresh(ctx: CredentialHookContext): CredentialResult | {relogin: true};
 export declare function revoke(ctx: CredentialHookContext): unknown;
-/** Runs on every upstream request of the channel, after the header overrides. bodySha256 is the hex SHA-256 of the body. */
-export declare function signRequest(ctx: CredentialHookContext, request: {method: string; url: string; headers: Readonly<Record<string, string>>; bodySha256: string}): {headers?: Record<string, string>; query?: Record<string, string>};
+/** Runs on every upstream request of the channel, after the header overrides. bodySha256 is the hex SHA-256 of the body; body is present for UTF-8 text bodies up to 16 MiB. */
+export declare function signRequest(ctx: CredentialHookContext, request: {method: string; url: string; headers: Readonly<Record<string, string>>; bodySha256: string; body?: string}): {headers?: Record<string, string>; query?: Record<string, string>};
 /** json.patch is an RFC 6902 patch. Effects cannot change billing members or protected headers, and the host applies all of them or none. */
 export type RequestEffect =
   | {type: "json.patch"; ops: readonly ({op: "add" | "replace" | "test"; path: string; value: JSONValue} | {op: "remove"; path: string} | {op: "move" | "copy"; path: string; from: string})[]}
@@ -254,6 +264,8 @@ export declare function convertStreamEvent(ctx: ConvertContext & {state: JSONVal
 /** Static key lines only, before their first request: token reaches the hooks as ctx.token, kept per channel, key line, plugin version, config and Base URL until it expires within 30 s (expiresAt in unix seconds) or the upstream rejects it. utils.fetch may POST here. {error} fails the request with its status; a throw is a 500 that disables nothing. */
 export declare function exchangeKey(ctx: {baseUrl: string; config: Readonly<Record<string, JSONValue>>; apiKey: string}): {token: JSONValue; expiresAt?: number} | {error: ConvertError};
 /** Runs when a type-61 channel is saved, on each static key line not stored before. {error} fails the save with its message, at most 512 runes per locale; nothing accepts the key. No utils.fetch. */
+/** Vendors whose model list needs more than the /v1/models route's GET export this: the returned request is sent as the first step of the model list fetch, and its reply still goes through convertResponse on /v1/models. No utils.fetch; the credential headers and query apply. */
+export declare function buildModelListRequest(ctx: {baseUrl: string; config: Readonly<Record<string, JSONValue>>; credential: JSONValue | null; apiKey: string}): UpstreamRequest & {state?: JSONValue};
 export declare function checkKey(ctx: {baseUrl: string; config: Readonly<Record<string, JSONValue>>}, key: string): void | {error: LocalizedText};
 /** ctx of the balance hooks: state is the last state a balance request set, null without one. */
 export interface BalanceContext extends CredentialHookContext {state: JSONValue | null}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,9 @@ type ChannelInfo struct {
 	MultiKeyDisabledTime   map[int]int64         `json:"multi_key_disabled_time,omitempty"`   // key禁用时间列表，key index -> time
 	MultiKeyPollingIndex   int                   `json:"multi_key_polling_index"`             // 多Key模式下轮询的key索引
 	MultiKeyMode           constant.MultiKeyMode `json:"multi_key_mode"`
+	// MultiKeyCooldownUntil parks a key the upstream throttled (429) until the
+	// unix second it may be picked again, without disabling it.
+	MultiKeyCooldownUntil map[int]int64 `json:"multi_key_cooldown_until,omitempty"`
 }
 
 type ChannelSortOptions struct {
@@ -216,7 +220,22 @@ func (channel *Channel) GetKeys() []string {
 	return keys
 }
 
-func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
+// GetNextEnabledKey picks the channel's next usable key. A managed provider
+// plugin channel selects among its bound accounts, skipping one whose named
+// model is parked; the model is optional.
+func (channel *Channel) GetNextEnabledKey(model ...string) (string, int, *types.NewAPIError) {
+	channelModel := ""
+	if len(model) > 0 {
+		channelModel = model[0]
+	}
+	// A managed provider plugin channel owns no key line: its accounts live in
+	// upstream_accounts and are bound here.
+	if pluginKey := ManagedUpstreamPluginKey(channel); pluginKey != "" {
+		// The upstream throttles the mapped model, so parking and the
+		// cooldown check are keyed by the upstream name.
+		cred, idx, _, err := channel.nextBoundAccount(pluginKey, channel.MappedModelName(channelModel), nil)
+		return cred, idx, err
+	}
 	// If not in multi-key mode, return the original key string directly.
 	if !channel.ChannelInfo.IsMultiKey {
 		return channel.Key, 0, nil
@@ -258,11 +277,28 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 	if len(enabledIdx) == 0 {
 		return "", 0, types.NewError(errors.New("no enabled keys"), types.ErrorCodeChannelNoAvailableKey)
 	}
+	// A key an upstream throttled is parked until its deadline; another key of
+	// the channel carries the request meanwhile.
+	now := common.GetTimestamp()
+	cooldowns := channel.ChannelInfo.MultiKeyCooldownUntil
+	coolingDown := func(idx int) bool {
+		until, ok := cooldowns[idx]
+		return ok && until > now
+	}
+	availableIdx := make([]int, 0, len(enabledIdx))
+	for _, idx := range enabledIdx {
+		if !coolingDown(idx) {
+			availableIdx = append(availableIdx, idx)
+		}
+	}
+	if len(availableIdx) == 0 {
+		return "", 0, types.NewErrorWithStatusCode(errors.New("every key is cooling down after an upstream rate limit"), types.ErrorCodeChannelNoAvailableKey, http.StatusTooManyRequests)
+	}
 
 	switch channel.ChannelInfo.MultiKeyMode {
 	case constant.MultiKeyModeRandom:
 		// Randomly pick one enabled key
-		selectedIdx := enabledIdx[rand.Intn(len(enabledIdx))]
+		selectedIdx := availableIdx[rand.Intn(len(availableIdx))]
 		return keys[selectedIdx], selectedIdx, nil
 	case constant.MultiKeyModePolling:
 		// Use channel-specific lock to ensure thread-safe polling
@@ -288,18 +324,110 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		}
 		for i := range keys {
 			idx := (start + i) % len(keys)
-			if getStatus(idx) == common.ChannelStatusEnabled {
+			if getStatus(idx) == common.ChannelStatusEnabled && !coolingDown(idx) {
 				// update polling index for next call (point to the next position)
 				channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
 				return keys[idx], idx, nil
 			}
 		}
-		// Fallback – should not happen, but return first enabled key
-		return keys[enabledIdx[0]], enabledIdx[0], nil
+		// Fallback – should not happen, but return first available key
+		return keys[availableIdx[0]], availableIdx[0], nil
 	default:
 		// Unknown mode, default to first enabled key (or original key string)
-		return keys[enabledIdx[0]], enabledIdx[0], nil
+		return keys[availableIdx[0]], availableIdx[0], nil
 	}
+}
+
+// GetNextEnabledAccount picks a bound upstream account (returning its metadata
+// so logs can attribute the exact account hit in a pooled channel) while
+// preferring accounts not yet tried in this request. For non-managed channels
+// it delegates to GetNextEnabledKey and returns a nil account.
+func (channel *Channel) GetNextEnabledAccount(modelName string, excludeAccountIDs []int) (string, int, *UpstreamAccount, int, *types.NewAPIError) {
+	if pluginKey := ManagedUpstreamPluginKey(channel); pluginKey != "" {
+		cred, idx, picked, err := channel.nextBoundAccount(pluginKey, channel.MappedModelName(modelName), excludeAccountIDs)
+		return cred, idx, picked, len(CachedChannelUpstreamAccounts(channel.Id)), err
+	}
+	key, idx, err := channel.GetNextEnabledKey(modelName)
+	return key, idx, nil, 0, err
+}
+
+// nextBoundAccount picks a bound account of a managed provider plugin channel:
+// enabled, not waiting for a login, not cooling down. Index is the binding
+// position in polling order, used for logs and the polling cursor only.
+// Managed channels default to round-robin polling unless explicitly set to random.
+func (channel *Channel) nextBoundAccount(pluginKey, model string, excludeAccountIDs []int) (string, int, *UpstreamAccount, *types.NewAPIError) {
+	accounts := CachedChannelUpstreamAccounts(channel.Id)
+	if len(accounts) == 0 {
+		return "", 0, nil, types.NewError(errors.New("no upstream account is bound to this channel"), types.ErrorCodeChannelNoAvailableKey)
+	}
+	lock := GetChannelPollingLock(channel.Id)
+	lock.Lock()
+	defer lock.Unlock()
+	now := common.GetTimestamp()
+	cooling := false
+	available := make([]int, 0, len(accounts))
+	for index, account := range accounts {
+		if account == nil || account.NeedsLogin || account.Status != common.ChannelStatusEnabled {
+			continue
+		}
+		// A parked model does not park the account: another model of the same
+		// account still routes here.
+		if ModelCoolingDown(account, model) > 0 {
+			cooling = true
+			continue
+		}
+		if account.CooldownUntil > now {
+			cooling = true
+			continue
+		}
+		available = append(available, index)
+	}
+	if len(available) == 0 {
+		if cooling {
+			return "", 0, nil, types.NewErrorWithStatusCode(errors.New("every bound account is cooling down after an upstream rate limit"), types.ErrorCodeChannelNoAvailableKey, http.StatusTooManyRequests)
+		}
+		return "", 0, nil, types.NewError(errors.New("no bound account is enabled"), types.ErrorCodeChannelNoAvailableKey)
+	}
+	// Prefer accounts that have not already failed earlier in the same request.
+	pool := available
+	if len(excludeAccountIDs) > 0 {
+		excluded := make(map[int]struct{}, len(excludeAccountIDs))
+		for _, id := range excludeAccountIDs {
+			excluded[id] = struct{}{}
+		}
+		unseen := make([]int, 0, len(available))
+		for _, idx := range available {
+			if _, skip := excluded[accounts[idx].Id]; !skip {
+				unseen = append(unseen, idx)
+			}
+		}
+		if len(unseen) > 0 {
+			pool = unseen
+		}
+	}
+	selected := pool[0]
+	if channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModeRandom {
+		selected = pool[rand.Intn(len(pool))]
+	} else {
+		// Default to polling for pooled upstream accounts (even when MultiKeyMode is empty).
+		start := channel.ChannelInfo.MultiKeyPollingIndex
+		if start < 0 || start >= len(accounts) {
+			start = 0
+		}
+		for offset := 0; offset < len(accounts); offset++ {
+			index := (start + offset) % len(accounts)
+			if slices.Contains(pool, index) {
+				selected = index
+				channel.ChannelInfo.MultiKeyPollingIndex = (index + 1) % len(accounts)
+				break
+			}
+		}
+	}
+	if !common.MemoryCacheEnabled {
+		_ = channel.SaveChannelInfo()
+	}
+	picked := accounts[selected]
+	return picked.Credential, selected, picked, nil
 }
 
 func (channel *Channel) SaveChannelInfo() error {
@@ -598,6 +726,23 @@ func (channel *Channel) GetModelMapping() string {
 	return *channel.ModelMapping
 }
 
+// MappedModelName resolves the upstream name a client model lands on through
+// the channel's model mapping; an unmapped model keeps its own name.
+func (channel *Channel) MappedModelName(model string) string {
+	raw := channel.GetModelMapping()
+	if strings.TrimSpace(raw) == "" {
+		return model
+	}
+	var mapping map[string]string
+	if err := json.Unmarshal([]byte(raw), &mapping); err != nil {
+		return model
+	}
+	if mapped, ok := mapping[model]; ok && strings.TrimSpace(mapped) != "" {
+		return strings.TrimSpace(mapped)
+	}
+	return model
+}
+
 func (channel *Channel) GetStatusCodeMapping() string {
 	if channel.StatusCodeMapping == nil {
 		return ""
@@ -866,6 +1011,103 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 	return false
 }
 
+// multiKeyCooldownPlugins are the provider plugins whose throttled keys park
+// for a while instead of being disabled.
+var multiKeyCooldownPlugins = map[string]bool{"workbuddy": true, "trae": true, "qoder": true}
+
+// MarkMultiKeyCooldown parks the multi-key credential an upstream answered 429
+// for, until seconds from now. The key stays enabled and the channel status is
+// unchanged; only a type-61 channel served by workbuddy or trae takes one.
+func MarkMultiKeyCooldown(channelID int, usingKey string, seconds int64, model ...string) {
+	if channelID <= 0 || usingKey == "" || seconds <= 0 {
+		return
+	}
+	// A managed plugin account cools down on its own row, shared by every
+	// channel bound to it. With a model name only that model is parked.
+	if credential, ok := jsplugin.ParseCredential(usingKey); ok && IsManagedUpstreamPlugin(credential.Plugin) {
+		if account := CachedUpstreamAccountByKey(credential.Plugin, credential.AccountID); account != nil {
+			if seconds > 86400 {
+				seconds = 86400
+			}
+			if len(model) == 0 {
+				until := ParkAccountCooldownSync(account.Id, seconds)
+				if until > 0 {
+					_ = DB.Model(&UpstreamAccount{}).Where("id = ?", account.Id).Updates(map[string]any{
+						"cooldown_until": until,
+						"updated_at":     common.GetTimestamp(),
+					}).Error
+				}
+			} else {
+				ParkModelCooldown(account.Id, model[0], seconds)
+			}
+			return
+		}
+	}
+	if seconds > 86400 {
+		seconds = 86400
+	}
+	stored, err := UpdateChannelLocked(channelID, func(channel *Channel) error {
+		if channel.Type != constant.ChannelTypeTaskPlugin || !channel.ChannelInfo.IsMultiKey {
+			return nil
+		}
+		if !multiKeyCooldownPlugins[channelPluginKey(channel)] {
+			return nil
+		}
+		keys := channel.GetKeys()
+		index := -1
+		for i, key := range keys {
+			if key == usingKey {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			return nil
+		}
+		now := common.GetTimestamp()
+		if channel.ChannelInfo.MultiKeyCooldownUntil == nil {
+			channel.ChannelInfo.MultiKeyCooldownUntil = make(map[int]int64)
+		}
+		for idx, until := range channel.ChannelInfo.MultiKeyCooldownUntil {
+			if until <= now || idx >= len(keys) {
+				delete(channel.ChannelInfo.MultiKeyCooldownUntil, idx)
+			}
+		}
+		channel.ChannelInfo.MultiKeyCooldownUntil[index] = now + seconds
+		return nil
+	})
+	if err != nil {
+		common.SysLog(common.LogText("failed to park throttled key: channel_id=%d, error=%v", channelID, err))
+		return
+	}
+	if !common.MemoryCacheEnabled || stored == nil {
+		return
+	}
+	// The next request of this node has to see the park without waiting for a
+	// channel sync.
+	channelSyncLock.Lock()
+	if cached, ok := channelsIDM[channelID]; ok {
+		updated := *cached
+		updated.ChannelInfo = stored.ChannelInfo
+		updated.ChannelInfo.MultiKeyPollingIndex = cached.ChannelInfo.MultiKeyPollingIndex
+		updated.Keys = nil
+		channelsIDM[channelID] = &updated
+	}
+	channelSyncLock.Unlock()
+}
+
+// channelPluginKey is the plugin a type-61 channel is bound to, or "".
+func channelPluginKey(channel *Channel) string {
+	if channel.Type != constant.ChannelTypeTaskPlugin || channel.Setting == nil {
+		return ""
+	}
+	var setting dto.ChannelSettings
+	if common.UnmarshalJsonStr(*channel.Setting, &setting) != nil {
+		return ""
+	}
+	return setting.TaskPluginKey
+}
+
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) (changed bool) {
 	// A status set by hand names no key and is never an automatic disable; it
 	// reaches every node within seconds. An automatic change, a disable after a
@@ -1018,6 +1260,84 @@ func DisableChannelByTag(tag string) error {
 	defer BumpSyncTopic(SyncTopicChannels)
 	err = UpdateAbilityStatusByTag(tag, false)
 	return err
+}
+
+// ChannelBatchFields specifies optional fields to overwrite on a batch of
+// channels. A nil field is left untouched; explicit zero or empty values
+// overwrite the stored columns via a map update.
+type ChannelBatchFields struct {
+	Models            *string
+	ModelMapping      *string
+	Group             *string
+	Priority          *int64
+	Weight            *uint
+	ParamOverride     *string
+	HeaderOverride    *string
+	StatusCodeMapping *string
+	AutoBan           *int
+}
+
+// EditChannelsByIds overwrites models/model_mapping on every listed channel.
+func EditChannelsByIds(ids []int, models *string, modelMapping *string) (int64, error) {
+	return EditChannelsFieldsByIds(ids, ChannelBatchFields{
+		Models:       models,
+		ModelMapping: modelMapping,
+	})
+}
+
+// EditChannelsFieldsByIds overwrites every non-nil field in fields on the
+// listed channels using a map update so zero/empty values are written.
+func EditChannelsFieldsByIds(ids []int, fields ChannelBatchFields) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	updates := map[string]any{}
+	if fields.Models != nil {
+		updates["models"] = *fields.Models
+	}
+	if fields.ModelMapping != nil {
+		updates["model_mapping"] = *fields.ModelMapping
+	}
+	if fields.Group != nil {
+		updates["group"] = *fields.Group
+	}
+	if fields.Priority != nil {
+		updates["priority"] = *fields.Priority
+	}
+	if fields.Weight != nil {
+		updates["weight"] = *fields.Weight
+	}
+	if fields.ParamOverride != nil {
+		updates["param_override"] = *fields.ParamOverride
+	}
+	if fields.HeaderOverride != nil {
+		updates["header_override"] = *fields.HeaderOverride
+	}
+	if fields.StatusCodeMapping != nil {
+		updates["status_code_mapping"] = *fields.StatusCodeMapping
+	}
+	if fields.AutoBan != nil {
+		updates["auto_ban"] = *fields.AutoBan
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+	result := DB.Model(&Channel{}).Where("id in ?", ids).Updates(updates)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	defer BumpSyncTopic(SyncTopicChannels)
+	if fields.Models != nil || fields.Group != nil || fields.Priority != nil || fields.Weight != nil {
+		var channels []*Channel
+		if err := DB.Where("id in ?", ids).Find(&channels).Error; err == nil {
+			for _, channel := range channels {
+				if err := channel.UpdateAbilities(nil); err != nil {
+					common.SysLog(common.LogText("failed to update abilities: channel_id=%d, error=%v", channel.Id, err))
+				}
+			}
+		}
+	}
+	return result.RowsAffected, nil
 }
 
 func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {
