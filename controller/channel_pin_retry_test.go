@@ -332,3 +332,82 @@ func TestRequestPolicyRoutingDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkChannelAttemptFailedExcludesExhaustedChannelsAndPreventsLoop(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	previousRetryTimes := common.RetryTimes
+	previousCache := common.MemoryCacheEnabled
+	t.Cleanup(func() {
+		common.RetryTimes = previousRetryTimes
+		common.MemoryCacheEnabled = previousCache
+		model.ResetOrdinaryChannelCooldowns()
+	})
+	model.ResetOrdinaryChannelCooldowns()
+	common.RetryTimes = 10
+
+	const modelName = "ds-loop-guard"
+	channels := []model.Channel{
+		{Id: 22, Name: "wb-lglr-1", Type: constant.ChannelTypeOpenAI, Key: "k22", Status: common.ChannelStatusEnabled, Models: modelName, Group: "svip", Priority: common.GetPointer(int64(199))},
+		{Id: 13, Name: "wb-wjy", Type: constant.ChannelTypeOpenAI, Key: "k13", Status: common.ChannelStatusEnabled, Models: modelName, Group: "svip", Priority: common.GetPointer(int64(21))},
+		{Id: 8, Name: "zhipu-dead", Type: constant.ChannelTypeOpenAI, Key: "k8", Status: common.ChannelStatusEnabled, Models: modelName, Group: "svip", Priority: common.GetPointer(int64(1))},
+	}
+	for i := range channels {
+		require.NoError(t, db.Create(&channels[i]).Error)
+		require.NoError(t, channels[i].AddAbilities(db))
+	}
+
+	for _, cached := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cache=%t", cached), func(t *testing.T) {
+			common.MemoryCacheEnabled = cached
+			model.InitChannelCache()
+			ctx := newPinRetryContext()
+			retry := &service.RetryParam{Ctx: ctx, TokenGroup: "svip", ModelName: modelName, Retry: common.GetPointer(0)}
+			var attempts []int
+			for ; retry.GetRetry() <= common.RetryTimes; retry.IncreaseRetry() {
+				ch, _, err := service.CacheGetRandomSatisfiedChannel(retry)
+				require.NoError(t, err)
+				if ch == nil {
+					break
+				}
+				attempts = append(attempts, ch.Id)
+				service.MarkChannelAttemptFailed(ctx, ch, modelName)
+			}
+			assert.Equal(t, []int{22, 13, 8}, attempts)
+		})
+	}
+}
+
+func TestMarkChannelAttemptFailedAllowsMultiKeyAndPooledAccountsBeforeExclusion(t *testing.T) {
+	db := modelManagementDB(t, "sqlite", "")
+	previousCache := common.MemoryCacheEnabled
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = previousCache
+		model.ResetOrdinaryChannelCooldowns()
+	})
+	common.MemoryCacheEnabled = true
+	model.ResetOrdinaryChannelCooldowns()
+
+	const modelName = "mk-loop-guard"
+	ch := model.Channel{
+		Id: 90, Name: "multi-key-ch", Type: constant.ChannelTypeOpenAI, Key: "k0\nk1",
+		Status: common.ChannelStatusEnabled, Models: modelName, Group: "svip",
+		Priority: common.GetPointer(int64(10)),
+	}
+	ch.ChannelInfo.IsMultiKey = true
+	ch.ChannelInfo.MultiKeyMode = constant.MultiKeyModePolling
+	ch.ChannelInfo.MultiKeySize = 2
+	require.NoError(t, db.Create(&ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	model.InitChannelCache()
+
+	ctx := newPinRetryContext()
+	// First attempt tries key index 0; index 1 is still untried so channel stays eligible.
+	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, &ch, modelName))
+	service.MarkChannelAttemptFailed(ctx, &ch, modelName)
+	assert.False(t, service.GetChannelConstraints(ctx).HasExcludedChannels())
+
+	// Second attempt tries key index 1; now all keys are exhausted so channel is excluded.
+	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, &ch, modelName))
+	service.MarkChannelAttemptFailed(ctx, &ch, modelName)
+	assert.True(t, service.GetChannelConstraints(ctx).HasExcludedChannels())
+}

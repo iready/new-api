@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -304,6 +305,8 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 		{name: "local error carrying a disable keyword from client input", err: types.NewError(errors.New("fetch https://x.invalid/Permission denied failed"), types.ErrorCodeConvertRequestFailed), source: "local", wantDisable: false, wantRetry: true},
 		{name: "override condition type mismatch", err: types.NewErrorWithStatusCode(errors.New("comparison failed for path temperature"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry()), source: "local", wantDisable: false, wantRetry: false},
 		{name: "local wrapper around an upstream key error", err: types.NewErrorWithStatusCode(upstreamKeyErr, types.ErrorCodeInvalidRequest, http.StatusUnauthorized), source: "upstream", wantDisable: true, wantRetry: true},
+		{name: "zhipu chinese insufficient balance", err: types.NewOpenAIError(errors.New("余额不足或无可用资源包,请充值。"), types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests), source: "upstream", wantDisable: true, wantRetry: true},
+		{name: "expired api key 401", err: types.NewOpenAIError(errors.New("Your API key has expired."), types.ErrorCodeBadResponseStatusCode, http.StatusUnauthorized), source: "upstream", wantDisable: true, wantRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -323,4 +326,59 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 			assert.Equal(t, wantHealth, events[1].Health, "the logged health matches the disable decision")
 		})
 	}
+}
+
+func TestOrdinaryChannelCooldownAndManagedPluginDisableGuard(t *testing.T) {
+	previousDB, previousType := model.DB, common.MainDatabaseType()
+	previousCache := common.MemoryCacheEnabled
+	previousAutoDisable := common.AutomaticDisableChannelEnabled
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		common.MemoryCacheEnabled = previousCache
+		common.AutomaticDisableChannelEnabled = previousAutoDisable
+		model.ResetOrdinaryChannelCooldowns()
+	})
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	model.DB = database
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.MemoryCacheEnabled = true
+	common.AutomaticDisableChannelEnabled = true
+	model.ResetOrdinaryChannelCooldowns()
+
+	ch24 := &model.Channel{Id: 24, Name: "OpenAI-expired", Type: constant.ChannelTypeOpenAI, Key: "old-key", Status: common.ChannelStatusEnabled, Group: "svip", Models: "gpt-test"}
+	ch23 := &model.Channel{Id: 23, Name: "OpenAI-ok", Type: constant.ChannelTypeOpenAI, Key: "ok-key", Status: common.ChannelStatusEnabled, Group: "svip", Models: "gpt-test"}
+	require.NoError(t, database.Create(ch24).Error)
+	require.NoError(t, database.Create(ch23).Error)
+	require.NoError(t, ch24.AddAbilities(database))
+	require.NoError(t, ch23.AddAbilities(database))
+	model.InitChannelCache()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	expiredErr := types.NewOpenAIError(errors.New("Your API key has expired."), types.ErrorCodeBadResponseStatusCode, http.StatusUnauthorized)
+	parkOrdinaryChannelOnError(c, types.ChannelError{ChannelId: 24, ChannelType: constant.ChannelTypeOpenAI, ChannelName: ch24.Name, AutoBan: false}, nil, expiredErr)
+
+	assert.True(t, model.IsOrdinaryChannelCoolingDown(ch24, "gpt-test"))
+	assert.False(t, model.IsOrdinaryChannelCoolingDown(ch23, "gpt-test"))
+	// Cached selection skips cooling #24 in favor of healthy #23.
+	picked, err := model.GetRandomSatisfiedChannel("svip", "gpt-test", 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, picked)
+	assert.Equal(t, 23, picked.Id)
+	// Editing key invalidates stale cooldown immediately.
+	ch24Rotated := *ch24
+	ch24Rotated.Key = "new-key"
+	assert.False(t, model.IsOrdinaryChannelCoolingDown(&ch24Rotated, "gpt-test"))
+
+	// Managed plugin credential error must never trigger channel-level DisableChannel.
+	wbCredLine, err := (jsplugin.Credential{Type: jsplugin.CredentialType, Plugin: "workbuddy", AccountID: "acct-1"}).Line()
+	require.NoError(t, err)
+	assert.True(t, isManagedPluginCredential(wbCredLine))
+	assert.False(t, isManagedPluginCredential("sk-ordinary-key"))
 }

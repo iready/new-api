@@ -117,7 +117,9 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
-	filters := GetChannelConstraints(param.Ctx).Filters
+	constraints := GetChannelConstraints(param.Ctx)
+	filters := constraints.Filters
+	hasExclusions := constraints.HasExcludedChannels()
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
 	if param.TokenGroup == "auto" {
@@ -150,6 +152,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				groupRetry = 0
 			}
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
+			if hasExclusions {
+				priorityRetry = 0
+			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
 			candidate, groupErr := model.GetRandomSatisfiedChannel(
@@ -202,10 +207,14 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		return nil, param.TokenGroup, lookupErr
 	}
 
+	effectiveRetry := max(param.GetRetry()-affinityRetryOffset, 0)
+	if hasExclusions {
+		effectiveRetry = 0
+	}
 	channel, err := model.GetRandomSatisfiedChannel(
 		param.TokenGroup,
 		param.ModelName,
-		max(param.GetRetry()-affinityRetryOffset, 0),
+		effectiveRetry,
 		filters,
 	)
 	if err != nil {
@@ -422,4 +431,43 @@ func pinnedChannelUnavailable(pin dto.ChannelPin, statusCode int, messageID stri
 // trail, which the retry log and the consume log's admin_info both read.
 func AppendUsedChannel(c *gin.Context, channelID int) {
 	c.Set("use_channel", append(c.GetStringSlice("use_channel"), fmt.Sprintf("%d", channelID)))
+}
+
+// MarkChannelAttemptFailed excludes channel from further selection in this
+// request once all of its currently available credentials have been tried,
+// unless a pin requires retrying the same channel.
+func MarkChannelAttemptFailed(c *gin.Context, channel *model.Channel, modelName string) {
+	if c == nil || channel == nil || channel.Id <= 0 {
+		return
+	}
+	constraints := GetChannelConstraints(c)
+	if pin, found, _ := constraints.ResolvedPin(); found && pin.ChannelId == channel.Id && pin.RetryMode == dto.PinRetrySameChannel {
+		return
+	}
+	fullCh, err := model.CacheGetChannel(channel.Id)
+	if err != nil || fullCh == nil {
+		fullCh = channel
+	}
+	if model.ManagedUpstreamPluginKey(fullCh) != "" {
+		var triedAccountIDs []int
+		if existing, exists := common.GetContextKey(c, constant.ContextKeyTriedUpstreamAccountIds); exists && existing != nil {
+			if ids, ok := existing.([]int); ok {
+				triedAccountIDs = ids
+			}
+		}
+		if model.CountUntriedAvailableBoundAccounts(fullCh, modelName, triedAccountIDs) > 0 {
+			return
+		}
+	} else if fullCh.ChannelInfo.IsMultiKey {
+		var triedIndices []int
+		if existing, exists := common.GetContextKey(c, constant.ContextKeyTriedMultiKeyIndices); exists && existing != nil {
+			if m, ok := existing.(map[int][]int); ok {
+				triedIndices = m[fullCh.Id]
+			}
+		}
+		if model.CountUntriedAvailableMultiKeys(fullCh, triedIndices) > 0 {
+			return
+		}
+	}
+	constraints.ExcludeChannel(channel.Id)
 }

@@ -119,6 +119,7 @@ func InitChannelCache() {
 	channelsIDM = newChannelId2channel
 	channel2advancedCustomConfig = newChannel2advancedCustomConfig
 	channelSyncLock.Unlock()
+	pruneOrdinaryChannelCooldowns(newChannelId2channel)
 	// Lock ordering: InvalidatePricingCache acquires updatePricingLock, and
 	// GetPricing (holding updatePricingLock) nests channelSyncLock.RLock via
 	// loadPricingAdvancedCustomConfigs. channelSyncLock MUST be released before
@@ -163,6 +164,22 @@ func GetRandomSatisfiedChannel(
 		return nil, nil
 	}
 
+	if len(channels) == 1 {
+		if channel, ok := channelsIDM[channels[0]]; ok {
+			return channel, nil
+		}
+		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
+	}
+
+	ready := make([]int, 0, len(channels))
+	for _, channelId := range channels {
+		if ch, ok := channelsIDM[channelId]; ok && IsChannelReadyForSelection(ch, model) {
+			ready = append(ready, channelId)
+		}
+	}
+	if len(ready) > 0 {
+		channels = ready
+	}
 	if len(channels) == 1 {
 		if channel, ok := channelsIDM[channels[0]]; ok {
 			return channel, nil

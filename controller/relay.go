@@ -203,8 +203,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
-			logger.LogError(c, channelErr.Error())
-			newAPIError = channelErr
+			if relayInfo.LastError != nil {
+				logger.LogWarn(c, common.LogText("retry stopped after exhausting channels: %s", channelErr.Error()))
+				newAPIError = relayInfo.LastError
+			} else {
+				logger.LogError(c, channelErr.Error())
+				newAPIError = channelErr
+			}
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
@@ -241,6 +246,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		finishReply()
 
 		if newAPIError == nil {
+			model.ClearOrdinaryChannelCooldown(channel.Id, relayInfo.OriginModelName)
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
@@ -252,6 +258,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		service.MarkChannelAttemptFailed(c, channel, relayInfo.OriginModelName)
 
 		if decision.Action != "retry" {
 			break
@@ -323,6 +330,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			Name:    c.GetString("channel_name"),
 			AutoBan: &autoBanInt,
 		}
+		channel.ChannelInfo.IsMultiKey = common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)
 		service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
 		return channel, nil
 	}
@@ -345,12 +353,13 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		if newAPIError == nil || !middleware.ChannelFallthroughable(newAPIError) || attempt >= 8 {
 			break
 		}
+		service.GetChannelConstraints(c).ExcludeChannel(channel.Id)
 		inner := &service.RetryParam{
 			Ctx:         retryParam.Ctx,
 			TokenGroup:  retryParam.TokenGroup,
 			ModelName:   retryParam.ModelName,
 			RequestPath: retryParam.RequestPath,
-			Retry:       common.GetPointer(retryParam.GetRetry() + attempt + 1),
+			Retry:       common.GetPointer(0),
 		}
 		next, nextGroup, selectErr := service.CacheGetRandomSatisfiedChannel(inner)
 		if selectErr != nil || next == nil || next.Id == channel.Id {
@@ -670,6 +679,7 @@ func executeTaskSubmissionWith(
 		Retry:       common.GetPointer(0),
 	}
 
+	var lastTaskErr *taskdto.TaskError
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		relayInfo.RuntimeHeadersOverride = nil
@@ -696,8 +706,13 @@ func executeTaskSubmissionWith(
 			var channelErr *types.NewAPIError
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
-				logger.LogError(c, channelErr.Error())
-				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
+				if lastTaskErr != nil {
+					logger.LogWarn(c, common.LogText("task retry stopped after exhausting channels: %s", channelErr.Error()))
+					taskErr = lastTaskErr
+				} else {
+					logger.LogError(c, channelErr.Error())
+					taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
+				}
 				break
 			}
 		}
@@ -724,10 +739,12 @@ func executeTaskSubmissionWith(
 			break
 		}
 		if taskErr == nil {
+			model.ClearOrdinaryChannelCooldown(channel.Id, relayInfo.OriginModelName)
 			diagnostics.attemptSucceeded(retryParam.GetRetry()+1, result)
 			break
 		}
 
+		lastTaskErr = taskErr
 		taskAPIError := taskSubmissionAPIError(taskErr)
 		relayInfo.LastError = taskAPIError
 		decision := decideTaskRetry(c, taskErr, common.RetryTimes-retryParam.GetRetry())
@@ -743,6 +760,7 @@ func executeTaskSubmissionWith(
 			// the plugins did.
 			service.RecordRelayErrorLog(c, channel.Id, taskReportError(taskErr), relayInfo)
 		}
+		service.MarkChannelAttemptFailed(c, channel, relayInfo.OriginModelName)
 
 		willRetry := decision.Action == "retry"
 		diagnostics.attemptFailed(retryParam.GetRetry()+1, channel, taskErr, willRetry)

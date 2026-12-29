@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -68,7 +69,8 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
-	if ShouldDisableChannel(err) && channelError.AutoBan {
+	managedPlugin := isManagedPluginCredential(channelError.UsingKey)
+	if ShouldDisableChannel(err) && channelError.AutoBan && !managedPlugin {
 		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 		gopool.Go(func() {
 			DisableChannel(channelError, reason)
@@ -76,6 +78,9 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	if shouldParkPluginKey(err) {
 		parkThrottledPluginKey(c, channelError, relayInfo, err)
+	}
+	if !channelError.IsMultiKey && !managedPlugin {
+		parkOrdinaryChannelOnError(c, channelError, relayInfo, err)
 	}
 
 	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
@@ -138,6 +143,67 @@ func parkThrottledPluginKey(c *gin.Context, channelError types.ChannelError, rel
 	// Update in-memory cooldown synchronously for managed upstream accounts so an
 	// immediate retry skips the throttled account without a race window.
 	model.MarkMultiKeyCooldown(channelID, usingKey, seconds, modelName)
+}
+
+func isManagedPluginCredential(usingKey string) bool {
+	if usingKey == "" {
+		return false
+	}
+	cred, ok := jsplugin.ParseCredential(usingKey)
+	return ok && model.IsManagedUpstreamPlugin(cred.Plugin)
+}
+
+var quotaOrCredentialKeywords = []string{
+	"余额不足",
+	"无可用资源包",
+	"账户已欠费",
+	"insufficient_quota",
+	"insufficient balance",
+	"your credit balance is too low",
+	"you exceeded your current quota",
+	"api key has expired",
+	"invalid_api_key",
+}
+
+func isQuotaOrCredentialExhaustedError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	if err.StatusCode == http.StatusUnauthorized {
+		return true
+	}
+	lowerMsg := strings.ToLower(err.Error())
+	for _, kw := range quotaOrCredentialKeywords {
+		if strings.Contains(lowerMsg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func parkOrdinaryChannelOnError(c *gin.Context, channelError types.ChannelError, relayInfo *relaycommon.RelayInfo, err *types.NewAPIError) {
+	if err == nil || channelError.ChannelId <= 0 || RelayErrorSource(err) == "local" {
+		return
+	}
+	if isQuotaOrCredentialExhaustedError(err) {
+		model.ParkOrdinaryChannelCooldown(channelError.ChannelId, "", maxPluginParkSeconds)
+		return
+	}
+	if err.StatusCode != http.StatusTooManyRequests {
+		return
+	}
+	modelName := ""
+	if relayInfo != nil {
+		modelName = relayInfo.OriginModelName
+	}
+	if mappingAny, exists := common.GetContextKey(c, constant.ContextKeyChannelModelMapping); exists && mappingAny != nil {
+		if mapping, ok := mappingAny.(map[string]string); ok {
+			if mapped := mapping[modelName]; strings.TrimSpace(mapped) != "" {
+				modelName = mapped
+			}
+		}
+	}
+	model.ParkOrdinaryChannelCooldown(channelError.ChannelId, modelName, parkSeconds(c))
 }
 
 // RecordRelayErrorLog writes the error log of a failed relay request when

@@ -42,6 +42,7 @@ const (
 	ContextKeyUpstreamAccountId        ContextKey = "upstream_account_id"
 	ContextKeyUpstreamAccountLabel     ContextKey = "upstream_account_label"
 	ContextKeyTriedUpstreamAccountIds  ContextKey = "tried_upstream_account_ids"
+	ContextKeyTriedMultiKeyIndices     ContextKey = "tried_multi_key_indices"
 	// ContextKeyProviderPlugin holds the jsplugin.PinnedPlugin whose relay
 	// routes serve this request on a task plugin channel.
 	ContextKeyProviderPlugin ContextKey = "provider_plugin"

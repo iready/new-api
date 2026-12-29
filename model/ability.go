@@ -181,6 +181,9 @@ func GetChannel(
 		}
 		abilities = filterAbilitiesByConstraints(abilities, model, filters)
 	}
+	if len(abilities) > 1 {
+		abilities = filterReadyAbilities(abilities, model)
+	}
 	if len(abilities) > 0 {
 		priorities := make([]int64, 0)
 		seen := make(map[int64]bool)
@@ -266,6 +269,36 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 		}
 	}
 	return filtered
+}
+
+func filterReadyAbilities(abilities []Ability, modelName string) []Ability {
+	channelIds := make([]int, 0, len(abilities))
+	seen := make(map[int]struct{}, len(abilities))
+	for _, ability := range abilities {
+		if _, ok := seen[ability.ChannelId]; ok {
+			continue
+		}
+		seen[ability.ChannelId] = struct{}{}
+		channelIds = append(channelIds, ability.ChannelId)
+	}
+	var channels []*Channel
+	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
+		return abilities
+	}
+	channelsByID := make(map[int]*Channel, len(channels))
+	for _, ch := range channels {
+		channelsByID[ch.Id] = ch
+	}
+	ready := make([]Ability, 0, len(abilities))
+	for _, ability := range abilities {
+		if IsChannelReadyForSelection(channelsByID[ability.ChannelId], modelName) {
+			ready = append(ready, ability)
+		}
+	}
+	if len(ready) > 0 {
+		return ready
+	}
+	return abilities
 }
 
 func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {

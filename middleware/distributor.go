@@ -761,7 +761,17 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 			triedAccountIDs = ids
 		}
 	}
-	key, index, pickedAccount, poolSize, newAPIError := channel.GetNextEnabledAccount(modelName, triedAccountIDs)
+	var triedMultiKeyByChannel map[int][]int
+	if existing, exists := common.GetContextKey(c, constant.ContextKeyTriedMultiKeyIndices); exists && existing != nil {
+		if m, ok := existing.(map[int][]int); ok {
+			triedMultiKeyByChannel = m
+		}
+	}
+	var triedKeyIndices []int
+	if triedMultiKeyByChannel != nil {
+		triedKeyIndices = triedMultiKeyByChannel[channel.Id]
+	}
+	key, index, pickedAccount, poolSize, newAPIError := channel.GetNextEnabledCredential(modelName, triedAccountIDs, triedKeyIndices)
 	if newAPIError != nil {
 		return newAPIError
 	}
@@ -776,6 +786,16 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	} else {
 		common.SetContextKey(c, constant.ContextKeyUpstreamAccountId, 0)
 		common.SetContextKey(c, constant.ContextKeyUpstreamAccountLabel, "")
+		if channel.ChannelInfo.IsMultiKey {
+			nextMap := make(map[int][]int, len(triedMultiKeyByChannel)+1)
+			for chID, idxs := range triedMultiKeyByChannel {
+				nextMap[chID] = append([]int(nil), idxs...)
+			}
+			if !slices.Contains(nextMap[channel.Id], index) {
+				nextMap[channel.Id] = append(nextMap[channel.Id], index)
+			}
+			common.SetContextKey(c, constant.ContextKeyTriedMultiKeyIndices, nextMap)
+		}
 	}
 	if channel.ChannelInfo.IsMultiKey || poolSize > 1 {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)

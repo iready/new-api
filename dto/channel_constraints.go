@@ -36,6 +36,7 @@ type ChannelPin struct {
 type ChannelFilterKind string
 
 const (
+	FilterExcludeChannels    ChannelFilterKind = "exclude_channels"
 	FilterRequestPath        ChannelFilterKind = "request_path"
 	FilterTaskPluginEndpoint ChannelFilterKind = "task_plugin_endpoint"
 	FilterTaskPluginIdentity ChannelFilterKind = "task_plugin_identity"
@@ -44,6 +45,7 @@ const (
 
 type ChannelFilter struct {
 	Kind                   ChannelFilterKind
+	ExcludedChannelIDs     []int
 	RequestPath            string
 	TaskPluginKey          string
 	TaskPluginKeys         []string
@@ -70,6 +72,40 @@ func (cc *ChannelConstraints) AddFilter(f ChannelFilter) {
 		return
 	}
 	cc.Filters = append(cc.Filters, f)
+}
+
+func (cc *ChannelConstraints) ExcludeChannel(channelID int) {
+	if cc == nil || channelID <= 0 {
+		return
+	}
+	for i := range cc.Filters {
+		if cc.Filters[i].Kind != FilterExcludeChannels {
+			continue
+		}
+		for _, id := range cc.Filters[i].ExcludedChannelIDs {
+			if id == channelID {
+				return
+			}
+		}
+		cc.Filters[i].ExcludedChannelIDs = append(cc.Filters[i].ExcludedChannelIDs, channelID)
+		return
+	}
+	cc.Filters = append(cc.Filters, ChannelFilter{
+		Kind:               FilterExcludeChannels,
+		ExcludedChannelIDs: []int{channelID},
+	})
+}
+
+func (cc *ChannelConstraints) HasExcludedChannels() bool {
+	if cc == nil {
+		return false
+	}
+	for _, f := range cc.Filters {
+		if f.Kind == FilterExcludeChannels && len(f.ExcludedChannelIDs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolvedPin returns the winning pin after priority resolution.

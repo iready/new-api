@@ -13,6 +13,12 @@ var AutomaticDisableKeywords = []string{
 	"The security token included in the request is invalid",
 	"Operation not allowed",
 	"Your account is not authorized",
+	"余额不足",
+	"无可用资源包",
+	"账户已欠费",
+	"insufficient_quota",
+	"insufficient balance",
+	"api key has expired",
 }
 
 func AutomaticDisableKeywordsToString() string {

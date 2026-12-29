@@ -228,6 +228,12 @@ func (channel *Channel) GetNextEnabledKey(model ...string) (string, int, *types.
 	if len(model) > 0 {
 		channelModel = model[0]
 	}
+	return channel.GetNextEnabledKeyWithExclude(channelModel, nil)
+}
+
+// GetNextEnabledKeyWithExclude picks the channel's next usable key, preferring
+// indices not yet tried in the current request when multi-key mode is enabled.
+func (channel *Channel) GetNextEnabledKeyWithExclude(channelModel string, excludeIndices []int) (string, int, *types.NewAPIError) {
 	// A managed provider plugin channel owns no key line: its accounts live in
 	// upstream_accounts and are bound here.
 	if pluginKey := ManagedUpstreamPluginKey(channel); pluginKey != "" {
@@ -295,10 +301,23 @@ func (channel *Channel) GetNextEnabledKey(model ...string) (string, int, *types.
 		return "", 0, types.NewErrorWithStatusCode(errors.New("every key is cooling down after an upstream rate limit"), types.ErrorCodeChannelNoAvailableKey, http.StatusTooManyRequests)
 	}
 
+	pool := availableIdx
+	if len(excludeIndices) > 0 {
+		unseen := make([]int, 0, len(availableIdx))
+		for _, idx := range availableIdx {
+			if !slices.Contains(excludeIndices, idx) {
+				unseen = append(unseen, idx)
+			}
+		}
+		if len(unseen) > 0 {
+			pool = unseen
+		}
+	}
+
 	switch channel.ChannelInfo.MultiKeyMode {
 	case constant.MultiKeyModeRandom:
 		// Randomly pick one enabled key
-		selectedIdx := availableIdx[rand.Intn(len(availableIdx))]
+		selectedIdx := pool[rand.Intn(len(pool))]
 		return keys[selectedIdx], selectedIdx, nil
 	case constant.MultiKeyModePolling:
 		// Use channel-specific lock to ensure thread-safe polling
@@ -317,24 +336,24 @@ func (channel *Channel) GetNextEnabledKey(model ...string) (string, int, *types.
 				// CacheUpdateChannel(channel)
 			}
 		}()
-		// Start from the saved polling index and look for the next enabled key
+		// Start from the saved polling index and look for the next enabled key in pool
 		start := channelInfo.MultiKeyPollingIndex
 		if start < 0 || start >= len(keys) {
 			start = 0
 		}
 		for i := range keys {
 			idx := (start + i) % len(keys)
-			if getStatus(idx) == common.ChannelStatusEnabled && !coolingDown(idx) {
+			if slices.Contains(pool, idx) {
 				// update polling index for next call (point to the next position)
 				channel.ChannelInfo.MultiKeyPollingIndex = (idx + 1) % len(keys)
 				return keys[idx], idx, nil
 			}
 		}
 		// Fallback – should not happen, but return first available key
-		return keys[availableIdx[0]], availableIdx[0], nil
+		return keys[pool[0]], pool[0], nil
 	default:
 		// Unknown mode, default to first enabled key (or original key string)
-		return keys[availableIdx[0]], availableIdx[0], nil
+		return keys[pool[0]], pool[0], nil
 	}
 }
 
@@ -343,11 +362,18 @@ func (channel *Channel) GetNextEnabledKey(model ...string) (string, int, *types.
 // preferring accounts not yet tried in this request. For non-managed channels
 // it delegates to GetNextEnabledKey and returns a nil account.
 func (channel *Channel) GetNextEnabledAccount(modelName string, excludeAccountIDs []int) (string, int, *UpstreamAccount, int, *types.NewAPIError) {
+	return channel.GetNextEnabledCredential(modelName, excludeAccountIDs, nil)
+}
+
+// GetNextEnabledCredential picks the next usable credential, avoiding already
+// tried bound accounts (for managed plugin pools) and already tried key indices
+// (for multi-key channels) within the current request.
+func (channel *Channel) GetNextEnabledCredential(modelName string, excludeAccountIDs []int, excludeKeyIndices []int) (string, int, *UpstreamAccount, int, *types.NewAPIError) {
 	if pluginKey := ManagedUpstreamPluginKey(channel); pluginKey != "" {
 		cred, idx, picked, err := channel.nextBoundAccount(pluginKey, channel.MappedModelName(modelName), excludeAccountIDs)
 		return cred, idx, picked, len(CachedChannelUpstreamAccounts(channel.Id)), err
 	}
-	key, idx, err := channel.GetNextEnabledKey(modelName)
+	key, idx, err := channel.GetNextEnabledKeyWithExclude(modelName, excludeKeyIndices)
 	return key, idx, nil, 0, err
 }
 
