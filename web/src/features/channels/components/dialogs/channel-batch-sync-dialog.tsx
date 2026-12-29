@@ -188,31 +188,34 @@ export function ChannelBatchSyncDialog({
 
   const groupOptions = useMemo(() => {
     const raw = groupsQuery.data?.data
-    const all = new Set([...(Array.isArray(raw) ? raw : []), ...groups])
+    const fetched = Array.isArray(raw) ? raw : []
+    const all = new Set([...fetched, ...groups])
     return [...all].map((value) => ({ label: value, value }))
   }, [groupsQuery.data, groups])
 
   const modelOptions = useMemo(() => {
-    const all = new Set([
-      ...(platformModelsQuery.data ?? []),
-      ...upstreamModels,
-      ...models,
-    ])
+    const fetched = Array.isArray(platformModelsQuery.data)
+      ? platformModelsQuery.data
+      : []
+    const all = new Set([...fetched, ...upstreamModels, ...models])
     return [...all].map((value) => ({ label: value, value }))
   }, [platformModelsQuery.data, upstreamModels, models])
 
-  const sourceModelOptions = useMemo(
-    () => [...new Set([...(platformModelsQuery.data ?? []), ...models])],
-    [platformModelsQuery.data, models]
-  )
+  const sourceModelOptions = useMemo(() => {
+    const fetched = Array.isArray(platformModelsQuery.data)
+      ? platformModelsQuery.data
+      : []
+    return [...new Set([...fetched, ...models])]
+  }, [platformModelsQuery.data, models])
 
-  const targetModelOptions = useMemo(
-    () =>
-      upstreamModels.length > 0
-        ? upstreamModels
-        : [...new Set([...models, ...(platformModelsQuery.data ?? [])])],
-    [upstreamModels, models, platformModelsQuery.data]
-  )
+  const targetModelOptions = useMemo(() => {
+    const fetched = Array.isArray(platformModelsQuery.data)
+      ? platformModelsQuery.data
+      : []
+    return upstreamModels.length > 0
+      ? upstreamModels
+      : [...new Set([...models, ...fetched])]
+  }, [upstreamModels, models, platformModelsQuery.data])
 
   const toggleTarget = (id: number) => {
     setSelectedIds((prev) =>
