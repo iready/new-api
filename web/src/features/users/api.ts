@@ -138,8 +138,9 @@ export async function deleteUser(
   id: number,
   proofToken: string
 ): Promise<ApiResponse> {
-  const res = await api.delete(
-    `/api/user/${id}/`,
+  const res = await api.post(
+    `/api/user/${id}/delete`,
+    undefined,
     securityProofConfig(proofToken)
   )
   return res.data
@@ -202,8 +203,9 @@ export async function resetUserPasskey(
   id: number,
   proofToken: string
 ): Promise<ApiResponse> {
-  const res = await api.delete(
+  const res = await api.post(
     `/api/user/${id}/reset_passkey`,
+    undefined,
     securityProofConfig(proofToken)
   )
   return res.data
@@ -217,8 +219,9 @@ export async function resetUserTwoFA(
   id: number,
   proofToken: string
 ): Promise<ApiResponse> {
-  const res = await api.delete(
-    `/api/user/${id}/2fa`,
+  const res = await api.post(
+    `/api/user/${id}/2fa/disable`,
+    undefined,
     securityProofConfig(proofToken)
   )
   return res.data
@@ -268,8 +271,9 @@ export async function adminClearUserBinding(
   bindingType: string,
   proofToken: string
 ): Promise<ApiResponse> {
-  const res = await api.delete(
-    `/api/user/${userId}/bindings/${bindingType}`,
+  const res = await api.post(
+    `/api/user/${userId}/bindings/${bindingType}/clear`,
+    undefined,
     securityProofConfig(proofToken)
   )
   return res.data
@@ -284,8 +288,9 @@ export async function adminUnbindCustomOAuth(
   providerId: number,
   proofToken: string
 ): Promise<ApiResponse> {
-  const res = await api.delete(
-    `/api/user/${userId}/oauth/bindings/${providerId}`,
+  const res = await api.post(
+    `/api/user/${userId}/oauth/bindings/${providerId}/unbind`,
+    undefined,
     securityProofConfig(proofToken)
   )
   return res.data
